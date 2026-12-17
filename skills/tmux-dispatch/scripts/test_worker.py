@@ -74,3 +74,21 @@ for box, want in [("❯ Press up to edit queued messages", False), ("❯ ", Fals
     exec(psrc, ns)
     assert ns["pending_input"]("p") is want, (box, want)
 print("ok pending")
+
+# watch: what counts as news for the master
+fr = {}
+exec(src[src.index("def fresh("):src.index("def probe(")], fr)
+f = fr["fresh"]
+idle = {"state": "idle", "reply": "done", "bg": 0}
+base = f(None, idle)[1]
+assert f(None, idle) == (False, base)                            # first sight: baseline only
+assert f(base, idle) == (False, base)                            # same reply again: nothing new
+assert f(base, {**idle, "reply": "new reply"})[0]                # new reply: tell the master
+assert f(base, {"state": "busy"}) == (False, base)               # working: keep the old signature
+assert f(base, {**idle, "reply": "new reply", "bg": 2}) == (False, base)  # idle with background shells is still working
+m = f(base, {"state": "menu", "screen": ["❯ 1. Yes", "  2. No"]})
+assert m[0] and m[1].startswith("menu:")                         # a question: tell the master
+assert f(m[1], {"state": "menu", "screen": ["❯ 1. Yes", "  2. No"]})[0] is False  # same question: once
+assert f(None, {"state": "idle", "reply": ""}) == (False, "")    # cleared worker: seen, nothing yet
+assert f("", idle)[0]                                            # ...so its first reply after that is news
+print("ok watch")

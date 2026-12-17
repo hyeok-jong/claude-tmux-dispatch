@@ -16,6 +16,10 @@ Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the s
                                   a list without numbers (the folder-trust question): N counts its lines from the top
   esc <t>                         interrupt what it is doing
   stop <t>                        leave Claude with /exit (refuses while busy or on a question)
+  watch <master folder> [--timeout S]  every worker in dispatch/board.json, local or SSH: return as soon as one has a new
+                                  reply or a question -> {"name","state","by": dispatch|user,"task", summary | screen}
+                                  what it already reported is kept in dispatch/watch.json; a worker seen for the first time
+                                  only sets that baseline. Removed from board.json = no longer watched.
 
 `ask` never presses Enter on a question: with a menu up it refuses and returns the screen, so nothing gets approved by accident.
 """
@@ -206,7 +210,7 @@ def doing(t):
         with open(path, "rb") as fh:
             fh.seek(start)
             lines = fh.read().splitlines()
-        task = step = reply = ""
+        task = step = reply = by = ""
         rid = None
         for ln in lines:
             try:
@@ -220,6 +224,7 @@ def doing(t):
                 body = [l.strip() for l in txt.splitlines() if l.strip() and not l.startswith(("[dispatch ·", "(Sent by a dispatch Claude", "<"))]
                 if body:
                     task, step = body[0], ""
+                    by = "dispatch" if any(l.startswith("[dispatch ·") for l in txt.splitlines()) else "user"
             elif e.get("type") == "assistant":
                 said = "\n".join(x["text"] for x in c or [] if x.get("type") == "text")
                 if said:  # the last message that has text is the reply; one message can span several entries
@@ -233,7 +238,7 @@ def doing(t):
                         step = f"{x.get('name')}: {d}".strip()
         if task or start == 0:
             break
-    return {"task": task[:200], "step": step[:200], "reply": reply[-20_000:]}
+    return {"task": task[:200], "step": step[:200], "reply": reply[-20_000:], "by": by}
 
 
 def wait(t, mid, timeout, since):
@@ -293,8 +298,61 @@ def wait(t, mid, timeout, since):
     out({"id": mid, "timeout": True, "state": state(t)[0], "screen": screen(t, 15)}, 1)
 
 
+def fresh(prev, d):
+    """Does this status hold something the master has not been told? -> (fire, signature to keep).
+    Busy, or idle with background shells still running, is still working: nothing to tell, keep the old signature.
+    No old signature (first sight) only records the baseline."""
+    st = "busy" if d.get("state") == "idle" and d.get("bg") else d.get("state")
+    if st == "menu":
+        sig = "menu:" + "\n".join(d.get("screen", [])[-8:])
+    elif st == "idle" and d.get("reply"):
+        sig = "idle:%d:%s" % (len(d["reply"]), d["reply"][-200:])
+    else:
+        return False, "" if prev is None else prev  # "" = seen with nothing to tell, so its first reply still counts
+    return prev is not None and sig != prev, sig
+
+
+def probe(w, me):
+    """status of one board.json worker, here or over SSH (this file goes on stdin); None when it cannot be read."""
+    if w.get("host", "local") == "local":
+        cmd, inp = [sys.executable, me, "status", w["pane"]], None
+    else:
+        inner = (f"docker exec -i {w['docker']} " if w.get("docker") else "") + f"python3 - status {w['pane']}"
+        cmd, inp = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", w["host"], inner], open(me).read()
+    try:
+        r = subprocess.run(cmd, input=inp, capture_output=True, text=True, timeout=90)
+        return json.JSONDecoder().raw_decode(r.stdout)[0]
+    except Exception:
+        return None
+
+
+def watch(folder, timeout, every=20):
+    """Return when any registered worker finishes a turn or puts up a question, whoever asked for it: work the user
+    typed straight into a worker's window would otherwise never reach the master."""
+    cfg, sp = os.path.join(folder, "dispatch", "board.json"), os.path.join(folder, "dispatch", "watch.json")
+    try:
+        seen = json.load(open(sp))
+    except Exception:
+        seen = {}
+    me, end = os.path.abspath(__file__), time.time() + timeout
+    while time.time() < end:
+        for w in json.load(open(cfg)).get("workers", []):  # read again each round: a worker taken off is not watched
+            d = probe(w, me)
+            if not d or "state" not in d:
+                continue
+            fire, sig = fresh(seen.get(w["name"]), d)
+            if sig != seen.get(w["name"]):
+                seen[w["name"]] = sig
+                json.dump(seen, open(sp, "w"), ensure_ascii=False)
+            if fire:
+                more = {"screen": d.get("screen", [])[-12:]} if d["state"] == "menu" else brief(d.get("reply", ""))
+                out({"name": w["name"], "state": d["state"], "by": d.get("by") or "user", "task": d.get("task", ""), **more})
+        time.sleep(every)
+    out({"timeout": True}, 1)
+
+
 ap = argparse.ArgumentParser()
-ap.add_argument("cmd", choices=["status", "screen", "ask", "wait", "choose", "esc", "stop"])
+ap.add_argument("cmd", choices=["status", "screen", "ask", "wait", "choose", "esc", "stop", "watch"])
 ap.add_argument("target")
 ap.add_argument("n", nargs="?", type=int)
 ap.add_argument("--from", dest="sender")
@@ -309,6 +367,8 @@ if a.id is not None and not a.id.strip():  # an empty --id would silently mean "
     out({"error": "--id is empty; pass the id that ask returned"}, 2)
 FULL = a.full
 t = a.target
+if a.cmd == "watch":
+    watch(t, a.timeout)
 must_be_claude(t)
 text = base64.b64decode(a.b64).decode() if a.b64 else None
 

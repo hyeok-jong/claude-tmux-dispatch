@@ -40,6 +40,7 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 
 - **Local, SSH and docker workers alike.** One small Python script (`worker.py`, stdlib only) is piped over `ssh` to whatever machine runs the pane. Nothing to install on the workers.
 - **Workers can be on different Claude accounts.** Each worker is an ordinary Claude Code session that runs under whatever account is signed in on its machine, and its usage counts against that account. So one Main can direct your laptop on one subscription, a lab server on another, and — with their permission and SSH access to that tmux session — a colleague's session on their own account.
+- **Work you give a worker yourself reaches the Main too.** Type straight into any worker's window and the Main still gets a notification when it finishes or asks a question, marked as yours (`by: user`) rather than the dispatch's.
 - **You stay in charge.** When a worker hits a permission or choice prompt, the dispatch shows you the question and options as they are and types only the number you pick.
 - **Reads replies from transcripts, not the screen.** `worker.py` follows the worker's `~/.claude/projects/*.jsonl` and returns at the exact end of the turn, so replies are complete and never cut by line wrapping.
 - **Cheap on the master.** Workers end with a 3-line `Summary:` and the dispatch reads only that; you read full replies on the board.
