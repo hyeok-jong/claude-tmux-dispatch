@@ -1,0 +1,110 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="330" viewBox="0 0 1000 330" role="img" aria-label="Your PC in the middle talks to server A and server B over SSH; the two servers have no connection to each other">
+<rect x="20" y="20" width="230" height="190" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="36" y="44" font-size="14" font-weight="600" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">Server A · network 1</text>
+<rect x="28" y="56" width="214" height="64" rx="10" fill="#0d1117" stroke="#30363d"/>
+<rect x="38" y="65" width="58" height="46" rx="6" fill="#010409"/>
+<rect x="38" y="65" width="58" height="10" rx="5" fill="#30363d"/>
+<circle cx="45" cy="70" r="2" fill="#9198a1"/>
+<circle cx="51" cy="70" r="2" fill="#9198a1"/>
+<circle cx="57" cy="70" r="2" fill="#9198a1"/>
+<rect x="65" y="78" width="4" height="4" fill="#c9d1d9"/>
+<rect x="57" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="61" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="65" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="69" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="73" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="53" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="57" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="61" y="86" width="4" height="4" fill="#3fb950"/>
+<rect x="65" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="69" y="86" width="4" height="4" fill="#3fb950"/>
+<rect x="73" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="77" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="53" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="57" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="61" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="65" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="69" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="73" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="77" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="53" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="57" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="61" y="94" width="4" height="4" fill="#010409"/>
+<rect x="65" y="94" width="4" height="4" fill="#010409"/>
+<rect x="69" y="94" width="4" height="4" fill="#010409"/>
+<rect x="73" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="77" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="57" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="61" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="65" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="69" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="73" y="98" width="4" height="4" fill="#c9d1d9"/>
+<text x="108" y="83" font-size="14" font-weight="600" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">make-table</text>
+<circle cx="113" cy="100" r="4.5" fill="#3fb950"/>
+<text x="123" y="104" font-size="12.5" fill="#3fb950" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">finished</text>
+<rect x="28" y="140" width="214" height="34" rx="8" fill="#0d1117" stroke="#30363d"/>
+<path d="M42 147 h11 l6 6 v14 h-17 z" fill="none" stroke="#9198a1" stroke-width="1.5"/>
+<text x="69" y="162" font-size="12.5" font-weight="400" text-anchor="start" fill="#e6edf3" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">result.csv</text>
+<rect x="750" y="20" width="230" height="190" rx="14" fill="#161b22" stroke="#30363d"/>
+<text x="766" y="44" font-size="14" font-weight="600" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">Server B · network 2</text>
+<rect x="758" y="56" width="214" height="64" rx="10" fill="#0d1117" stroke="#30363d"/>
+<rect x="768" y="65" width="58" height="46" rx="6" fill="#010409"/>
+<rect x="768" y="65" width="58" height="10" rx="5" fill="#30363d"/>
+<circle cx="775" cy="70" r="2" fill="#9198a1"/>
+<circle cx="781" cy="70" r="2" fill="#9198a1"/>
+<circle cx="787" cy="70" r="2" fill="#9198a1"/>
+<rect x="795" y="78" width="4" height="4" fill="#c9d1d9"/>
+<rect x="787" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="791" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="795" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="799" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="803" y="82" width="4" height="4" fill="#c9d1d9"/>
+<rect x="783" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="787" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="791" y="86" width="4" height="4" fill="#d29922"/>
+<rect x="795" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="799" y="86" width="4" height="4" fill="#d29922"/>
+<rect x="803" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="807" y="86" width="4" height="4" fill="#c9d1d9"/>
+<rect x="783" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="787" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="791" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="795" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="799" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="803" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="807" y="90" width="4" height="4" fill="#c9d1d9"/>
+<rect x="783" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="787" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="791" y="94" width="4" height="4" fill="#010409"/>
+<rect x="795" y="94" width="4" height="4" fill="#010409"/>
+<rect x="799" y="94" width="4" height="4" fill="#010409"/>
+<rect x="803" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="807" y="94" width="4" height="4" fill="#c9d1d9"/>
+<rect x="787" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="791" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="795" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="799" y="98" width="4" height="4" fill="#c9d1d9"/>
+<rect x="803" y="98" width="4" height="4" fill="#c9d1d9"/>
+<text x="838" y="83" font-size="14" font-weight="600" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">compare</text>
+<circle cx="843" cy="100" r="4.5" fill="#d29922"/>
+<text x="853" y="104" font-size="12.5" fill="#d29922" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">working</text>
+<rect x="758" y="140" width="214" height="34" rx="8" fill="#0d1117" stroke="#30363d"/>
+<path d="M772 147 h11 l6 6 v14 h-17 z" fill="none" stroke="#9198a1" stroke-width="1.5"/>
+<text x="799" y="162" font-size="12.5" font-weight="400" text-anchor="start" fill="#e6edf3" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">result.csv (copy)</text>
+<rect x="400" y="45" width="200" height="140" rx="18" fill="#d97757" stroke="#a8482a" stroke-width="3"/>
+<text x="500.0" y="113.0" font-size="28" font-weight="800" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">Your PC</text>
+<text x="500.0" y="139.0" font-size="14" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">the dispatch (Main) · hub</text>
+<line x1="250" y1="100" x2="400" y2="100" stroke="#9198a1" stroke-width="2"/>
+<line x1="250" y1="130" x2="400" y2="130" stroke="#9198a1" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="325.0" y="90" font-size="12" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">SSH: jobs · replies</text>
+<text x="325.0" y="150" font-size="12" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">scp: results</text>
+<line x1="600" y1="100" x2="750" y2="100" stroke="#9198a1" stroke-width="2"/>
+<line x1="600" y1="130" x2="750" y2="130" stroke="#9198a1" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="675.0" y="90" font-size="12" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">SSH: jobs · replies</text>
+<text x="675.0" y="150" font-size="12" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">scp: results</text>
+<path d="M135 210 V275 H440" fill="none" stroke="#9198a1" stroke-width="2" stroke-dasharray="6 6"/>
+<path d="M865 210 V275 H560" fill="none" stroke="#9198a1" stroke-width="2" stroke-dasharray="6 6"/>
+<circle cx="500" cy="275" r="16" fill="#0d1117" stroke="#f85149" stroke-width="2.5"/>
+<path d="M492 267 l16 16 M508 267 l-16 16" stroke="#f85149" stroke-width="3" stroke-linecap="round"/>
+<text x="500" y="315" font-size="14" font-weight="600" text-anchor="middle" fill="#f85149" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">no direct connection · no shared account</text>
+</svg>

@@ -31,20 +31,12 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 - **Attaches to conversations you already have open.** Work happens in the worker's normal session, with its history, its project and its login. `tmux attach` any time to watch or take over.
 - **A bridge between servers that can't see each other.** Your PC is the only machine that needs SSH access to each server. Server A computes, the dispatch copies the result over (`scp` A → your PC → B) and tells server B's worker to compare, continue or merge. The servers never connect, share credentials or even know about each other.
 
-```mermaid
-flowchart LR
-  subgraph A["Server A · network 1"]
-    WA["worker<br/>Claude Code in tmux"]
-  end
-  H["<b>Your PC</b><br/>the dispatch · hub"]:::hub
-  subgraph B["Server B · network 2"]
-    WB["worker<br/>Claude Code in tmux"]
-  end
-  WA <-->|"SSH: jobs · replies<br/>scp: results"| H
-  H <-->|"SSH: jobs · replies<br/>scp: results"| WB
-  WA x-. "no direct connection<br/>no shared account" .-x WB
-  classDef hub fill:#d97757,stroke:#a8482a,stroke-width:3px,color:#ffffff,font-size:20px
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hub-dark.svg">
+    <img src="docs/images/hub-light.svg" width="900" alt="Your PC in the middle talks to server A and server B over SSH; the two servers have no connection to each other">
+  </picture>
+</p>
 
 - **Local, SSH and docker workers alike.** One small Python script (`worker.py`, stdlib only) is piped over `ssh` to whatever machine runs the pane. Nothing to install on the workers.
 - **You stay in charge.** When a worker hits a permission or choice prompt, the dispatch shows you the question and options as they are and types only the number you pick.
@@ -124,36 +116,12 @@ flowchart LR
   B -- "worker.py status, every 20 s" --> W1 & W2 & W3
 ```
 
-```mermaid
-sequenceDiagram
-  actor U as You
-  participant M as dispatch
-  participant P as worker.py
-  participant T as tmux pane
-  participant C as worker Claude
-  participant J as transcript (.jsonl)
-  U->>M: "fix the failing tests in web"
-  M->>P: ask web:0.0 --from … --b64 …
-  P->>T: capture-pane: running Claude? a question up?
-  P->>T: paste header #id + message, Enter
-  P->>T: input box empty? (else Enter, up to 3×)
-  T->>C: a new user message
-  C->>J: user entry with #id, then the reply
-  loop every 2 s
-    P->>J: read new lines after #id
-    P->>T: capture-pane: question on screen?
-  end
-  opt a permission or choice prompt
-    P-->>M: {"state":"menu","screen":[…]}
-    M-->>U: the question and options, as they are
-    U->>M: "1"
-    M->>P: choose web:0.0 1, then wait --id
-  end
-  C->>J: turn_duration (the turn is over)
-  P-->>M: {"id","session_id","summary"}
-  M->>M: ledger line in dispatch/log.md
-  M-->>U: "web: done, commit 06fc150, 4 tests pass"
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.svg">
+    <img src="docs/images/flow-light.svg" width="900" alt="Five steps: Main pastes the job, the worker works, a question appears and Main shows it to you, you pick and Main types it, Main reads the reply from the transcript">
+  </picture>
+</p>
 
 Cross-server walkthrough: [Bridging two servers that can't reach each other](docs/guide.md#bridging-two-servers-that-cant-reach-each-other). Details — state detection, queued messages, background jobs, the board — in [docs/guide.md](docs/guide.md#how-it-works).
 

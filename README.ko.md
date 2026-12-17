@@ -31,20 +31,12 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 - **이미 열어 둔 대화에 붙습니다.** 일은 일꾼의 평소 대화 안에서, 그 대화의 기록·프로젝트·로그인 그대로 진행됩니다. 언제든 `tmux attach`로 들어가 지켜보거나 직접 끼어들 수 있습니다.
 - **서로 닿지 않는 서버 사이의 다리.** 각 서버에 SSH로 닿는 기계는 내 PC 하나면 됩니다. 서버 A가 계산하면 dispatch가 결과를 옮기고(`scp` A → 내 PC → B) 서버 B의 일꾼에게 비교·이어 하기·합치기를 시킵니다. 서버끼리는 연결도, 계정 공유도, 서로의 존재를 알 필요도 없습니다.
 
-```mermaid
-flowchart LR
-  subgraph A["서버 A · 네트워크 1"]
-    WA["일꾼<br/>tmux 안 Claude Code"]
-  end
-  H["<b>내 PC</b><br/>dispatch · 허브"]:::hub
-  subgraph B["서버 B · 네트워크 2"]
-    WB["일꾼<br/>tmux 안 Claude Code"]
-  end
-  WA <-->|"SSH: 일 · 답<br/>scp: 결과"| H
-  H <-->|"SSH: 일 · 답<br/>scp: 결과"| WB
-  WA x-. "직접 연결 없음<br/>계정 공유 없음" .-x WB
-  classDef hub fill:#d97757,stroke:#a8482a,stroke-width:3px,color:#ffffff,font-size:20px
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/hub-ko-dark.svg">
+    <img src="docs/images/hub-ko-light.svg" width="900" alt="가운데 내 PC가 서버 A, 서버 B와 SSH로 주고받고, 두 서버는 서로 연결되지 않은 그림">
+  </picture>
+</p>
 
 - **내 컴퓨터, SSH 서버, docker 모두 같은 방식.** 표준 라이브러리만 쓰는 작은 Python 스크립트(`worker.py`)를 `ssh`로 흘려 보내 실행합니다. 일꾼 쪽에는 설치할 것이 없습니다.
 - **고르는 것은 늘 나.** 일꾼이 승인이나 선택을 물으면 dispatch가 질문과 선택지를 그대로 보여 주고, 내가 고른 번호만 넣습니다.
@@ -127,36 +119,12 @@ flowchart LR
   B -- "20초마다 worker.py status" --> W1 & W2 & W3
 ```
 
-```mermaid
-sequenceDiagram
-  actor U as 나
-  participant M as dispatch
-  participant P as worker.py
-  participant T as tmux 창
-  participant C as 일꾼 Claude
-  participant J as 기록 파일 (.jsonl)
-  U->>M: "web에서 실패하는 테스트 고쳐"
-  M->>P: ask web:0.0 --from … --b64 …
-  P->>T: capture-pane: Claude가 도는가? 질문이 떠 있나?
-  P->>T: 머리말 #id + 메시지 붙여 넣고 Enter
-  P->>T: 입력 칸이 비었나? (아니면 Enter, 최대 3번)
-  T->>C: 새 사용자 메시지
-  C->>J: #id가 든 user 항목, 이어서 답
-  loop 2초마다
-    P->>J: #id 뒤의 새 줄 읽기
-    P->>T: capture-pane: 질문 화면인가?
-  end
-  opt 승인·선택 질문
-    P-->>M: {"state":"menu","screen":[…]}
-    M-->>U: 질문과 선택지를 그대로
-    U->>M: "1"
-    M->>P: choose web:0.0 1, 그다음 wait --id
-  end
-  C->>J: turn_duration (차례 끝)
-  P-->>M: {"id","session_id","summary"}
-  M->>M: dispatch/log.md에 장부 한 줄
-  M-->>U: "web: 끝, 커밋 06fc150, 테스트 4개 통과"
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-ko-dark.svg">
+    <img src="docs/images/flow-ko-light.svg" width="900" alt="다섯 단계: Main이 일을 넣고, 일꾼이 일하고, 질문이 뜨면 Main이 나에게 전하고, 내가 고르면 Main이 입력하고, Main이 기록 파일에서 답을 읽는 그림">
+  </picture>
+</p>
 
 서버 사이 따라 하기: [서로 닿지 않는 두 서버 잇기](docs/guide.ko.md#서로-닿지-않는-두-서버-잇기). 질문 화면 감지, 대기열에 들어간 메시지, 백그라운드 일, 현황판은 [가이드](docs/guide.ko.md#동작-원리)에 자세히 있습니다.
 
