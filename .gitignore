@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.DS_Store
+node_modules/
+.env*
+# runtime files the board writes next to board.json
+seen.json
+board-state.json
+.dispatch-out.json

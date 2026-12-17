@@ -1,0 +1,649 @@
+import { atom, read, update } from 'claude-code'
+import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register } from 'claude-code'
+
+import type { Entry, Info, Row, View } from '../types'
+
+const PANE = 'dispatch-board'
+const POLL_MS = 20_000
+const LOG_MS = 5_000
+const rows = atom({ plugin: 'dispatch-board', key: 'rows' } as const, [], { shape: 'rows-1' })
+const log = atom({ plugin: 'dispatch-board', key: 'log' } as const, [], { shape: 'log-2' })
+const view = atom({ plugin: 'dispatch-board', key: 'view' } as const, { open: '' })
+const tick = atom({ plugin: 'dispatch-board', key: 'tick' } as const, 0)
+// this session's own state: busy | waiting | idle
+const me = atom({ plugin: 'dispatch-board', key: 'me' } as const, 'idle')
+const info = atom({ plugin: 'dispatch-board', key: 'info' } as const, {}, { shape: 'info-1' })
+// reply signature the user has confirmed, per worker: a finished reply stays WAITING until it is marked read
+const seen = atom({ plugin: 'dispatch-board', key: 'seen' } as const, {})
+export const sig = (reply?: string) => `${(reply ?? '').length}:${(reply ?? '').slice(-80)}`
+/** An idle worker whose last reply the user has not confirmed (the card's Mark read button; opening is not enough). Unknown = seen (first load). */
+export const unseen = (r: { name: string; state: string; reply?: string }, opened: Record<string, string>) =>
+  r.state === 'idle' && r.name in opened && opened[r.name] !== sig(r.reply)
+/** What the card shows: an unconfirmed reply reads as waiting. */
+export const shown = <R extends { name: string; state: string; reply?: string }>(r: R, opened: Record<string, string>): R =>
+  unseen(r, opened) ? { ...r, state: 'menu' } : r
+/** Confirming a card closes its open reply and ledger; Mark unread leaves them open. */
+export const afterConfirm = (v: View, what: string, back: boolean): View => (!back && v.open === what ? { ...v, open: '' } : v)
+// dispatch/seen.json holds the confirms, shared with the browser board (web/server.py)
+const webOn = atom({ plugin: 'dispatch-board', key: 'web' } as const, false)
+const WEB_PORT = 8787
+let web: HookStream<ProcessSpawnChunk, ProcessSpawnResult> | undefined
+const INFO_MS = 300_000
+// true while the pane is closed (or could not be placed): the band above the prompt offers to open it again
+const closed = atom({ plugin: 'dispatch-board', key: 'closed' } as const, false)
+type Usage = NonNullable<Row['usage']>
+/** "5h 78% · Week 25%" from worker.py's usage (~/.claude/dispatch-usage); '' when the worker has none. */
+export const usageText = (u?: Usage) =>
+  [u?.five != null ? `5h ${u.five}%` : '', u?.week != null ? `Week ${u.week}%` : ''].filter(Boolean).join(' · ')
+/** 90+ danger, 70+ warning. */
+export const usageColor = (u?: Usage) => {
+  const top = Math.max(u?.five ?? 0, u?.week ?? 0)
+  return top >= 90 ? 'error' : top >= 70 ? 'warning' : 'success'
+}
+
+/** The dispatch-usage line from session.measure's rate-limit windows. */
+export function usageLine(limits: { kind: string; percentUsed: number; resetsAt?: string }[], now: number): string {
+  const one = (kind: string) => {
+    const l = limits.find(x => x.kind === kind)
+    return l ? [String(Math.round(l.percentUsed)), l.resetsAt ? String(Math.floor(Date.parse(l.resetsAt) / 1000)) : '-'] : ['-', '-']
+  }
+  return [...one('five_hour'), ...one('seven_day'), String(Math.floor(now / 1000))].join(' ')
+}
+
+// "claude-opus-5-5" -> "Opus 5.5"
+export function shortModel(id?: string): string {
+  if (!id) return ''
+  const parts = id.replace(/^.*?claude-/, '').split('@')[0]!.split('-')
+  let name = ''
+  const nums: string[] = []
+  for (const p of parts) {
+    if (/^\d{8}$/.test(p)) break
+    if (/^\d+$/.test(p)) nums.push(p)
+    else if (!name) name = p[0]!.toUpperCase() + p.slice(1)
+    else break
+  }
+  return name ? (nums.length ? `${name} ${nums.join('.')}` : name) : id
+}
+const FRAME_MS = 250
+// Claude Code's own spinner glyphs, there and back
+export const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
+// Claude Code's mascot as its welcome screen draws it; busy frames move the legs (walking)
+const BODY = [' ▐▛███▛█ ', '▝▜██████▀']
+const LEGS = [' ▝▝   ▝▝ ', ' ▝▘   ▝▘ ', ' ▘▘   ▘▘ ', ' ▘▝   ▘▝ ']
+const BLINK = [' ▐█████▛█', '▝▜██████▀']
+export function mascot(state: string, t: number): string[] {
+  if (state === 'busy') return [...BODY, LEGS[t % LEGS.length] ?? LEGS[0]!]
+  if (state === 'menu' && t % 4 >= 2) return [...BLINK, LEGS[0]!]
+  return [...BODY, LEGS[0]!]
+}
+
+type Worker = { name: string; role?: string; host: string; docker?: string; pane: string; project?: string }
+type Group = { name: string; lead?: string; workers: string[] }
+type Board = { worker: string; workers: Worker[]; dispatch?: { pane: string }; groups?: Group[] }
+
+// Board order, a group's members gathered at its first member; `n` is the board number (the one master says), `header` a group's first card.
+export function arrange<R extends { name: string }>(list: R[], groups: Group[] = []): { r: R; n: number; header?: string; lead: boolean }[] {
+  const out: { r: R; n: number; header?: string; lead: boolean }[] = []
+  const used = new Set<string>()
+  const lead = (name: string) => groups.some(g => g.lead === name)
+  list.forEach((r, i) => {
+    if (used.has(r.name)) return
+    const g = groups.find(g => g.workers.includes(r.name))
+    if (!g) return void out.push({ r, n: i + 1, lead: false })
+    const members = list.map((m, k) => ({ m, k })).filter(({ m }) => g.workers.includes(m.name) && !used.has(m.name))
+    members.forEach(({ m, k }, j) => { used.add(m.name); out.push({ r: m, n: k + 1, header: j === 0 ? `▾ ${g.name} · ${members.length}` : undefined, lead: lead(m.name) }) })
+  })
+  return out
+}
+
+const short = (name: string) => name.split('-')[0] ?? name
+
+// Now line: the request it is on (from its transcript, no model call), plus the current step while busy.
+// The screen line is only the fallback (it says "Cooked for 3m" or "auto mode", not the job).
+const lastLine = (reply?: string) => (reply ?? '').trim().split('\n').pop()?.trim() ?? ''
+export const asks = (reply?: string) => /[?？]$/.test(lastLine(reply))
+// Idle at the prompt with background shells still running is still working.
+// ...unless those shells sat idle with no CPU for long: likely a wait loop that never ends, so ask the user to look.
+export const withBg = <D extends { state: string; step?: string; bg?: number; stalled?: string }>(d: D): D =>
+  d.state !== 'idle' || !d.bg ? d
+    : d.stalled ? { ...d, state: 'menu' }
+    : { ...d, state: 'busy', step: `${d.bg} running in background` }
+// Idle: "asks …" when the reply ends on a question, else "done · <request>".
+export function nowLine(d: { state: string; screen?: string[]; task?: string; step?: string; reply?: string; stalled?: string }): string {
+  if (d.stalled && d.state === 'menu') return `stuck? · ${d.stalled}${d.task ? ` · ${d.task}` : ''}`
+  if (d.state === 'menu' || !d.task) return activity(d.state, d.screen ?? [])
+  if (d.state === 'busy') return d.step ? `${d.task} — ${d.step}` : d.task
+  return asks(d.reply) ? `asks · ${lastLine(d.reply)}` : `done · ${d.task}`
+}
+
+// The one line of a worker's screen that says what it is doing now.
+export function activity(state: string, screen: string[]): string {
+  const last = (re: RegExp) => [...screen].reverse().find(l => re.test(l))?.trim()
+  if (state === 'menu') return last(/Do you want|\?\s*$/) ?? 'a question is up'
+  if (state === 'busy') return last(/…\s*\(|esc to interrupt/) ?? 'working'
+  // a status line ("● full $0.00 0s") also starts with ●: a dollar amount marks it
+  return last(/· done /) ?? last(/^\s*●(?!.*\$\d)/) ?? 'idle'
+}
+
+// dispatch/log.md lines: "- 2026-01-05 01:44 · gpu · asked(← laptop): text", an optional zone after the time
+// ("01:44 UTC+0900"); who, kind and from are best effort.
+export function parseLog(md: string, names: string[]): Entry[] {
+  return md.split('\n').flatMap(line => {
+    const m = line.match(/^- (\d{4}-\d\d-\d\d) (\d\d:\d\d)(?: [^ ·]+)? · (.*)$/)
+    if (!m) return []
+    const [, day, time, rest] = m as unknown as [string, string, string, string]
+    const parts = rest.split(' · ')
+    const head = parts[0] ?? ''
+    const who = names.find(n => head.startsWith(n) || head.startsWith(short(n))) ?? ''
+    const body = who ? parts.slice(1).join(' · ') : rest
+    const kind = /^done/.test(body) ? 'done' : /^asked/.test(body) ? 'asked' : 'note'
+    const text = body.replace(/^(done|asked|note)(\([^)]*\))?:?\s*/, '')
+    const marked = body.match(/^\S+\(←\s*([\w-]+)/)?.[1]
+    const from = names.find(n => marked && (n === marked || short(n) === marked)) ?? ''
+    return [{ time: `${day.slice(5)} ${time}`, who, kind, text, from }]
+  })
+}
+
+let polling = false
+let boardCache: Board | undefined
+let root = '.' // the session's folder, set at session.start
+async function readBoardFor($: { fs: { read: (p: string) => Promise<string> } }): Promise<Board | undefined> {
+  try {
+    boardCache = JSON.parse(await $.fs.read(`${root}/dispatch/board.json`))
+  } catch {
+    // keep the last good one
+  }
+  return boardCache
+}
+
+type Store = Parameters<typeof read>[0] & { fs: { write: (p: string, t: string) => Promise<unknown> } }
+// The web board is this pane in a browser: it shows exactly what the pane holds, written here, and asks no worker itself.
+async function snapshot($: Store): Promise<void> {
+  const board = boardCache
+  const state = {
+    at: Date.now(),
+    me: await read($, me),
+    rows: await read($, rows),
+    info: await read($, info),
+    log: await read($, log),
+    workers: (board?.workers ?? []).map(({ name, role, host, docker, project }) => ({ name, role, host, docker, project })),
+    groups: board?.groups ?? [],
+  }
+  await $.fs.write(`${root}/dispatch/board-state.json`, JSON.stringify(state)).catch(() => undefined)
+}
+
+async function reopen($: EngineInterface): Promise<void> {
+  const r = await $.ui.open({ id: PANE, title: 'Dispatch', focus: true })
+  await update($, closed, () => !r.isPlaced)
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const cwd = e.cwd
+    // loaded in every session (install.sh CLAUDE_CODE_PLUGIN_DIRS): only a dispatch master folder gets the pane
+    if (!(await $.fs.exists(`${cwd}/dispatch/board.json`))) return next(e)
+    root = cwd
+    // a reload or a new session has no server child: the button starts off
+    await update($, webOn, () => false)
+    await $.command.register({ name: 'workers', description: 'Show the dispatch workers pane' })
+    const opened = await $.ui.open({ id: PANE, title: 'Dispatch' })
+    await update($, closed, () => !opened.isPlaced)
+
+    const readBoard = async (): Promise<Board> =>
+      (boardCache = JSON.parse(await $.fs.read(`${cwd}/dispatch/board.json`)) as Board)
+
+    const poll = async () => {
+      if (polling) return
+      polling = true
+      try {
+        const board = await readBoard()
+        const script = await $.fs.read(board.worker)
+        const fresh = await Promise.all(
+          board.workers.map(async (w): Promise<Row> => {
+            const remote = `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - status ${w.pane}`
+            const base = { name: w.name, role: w.role ?? '', checkedAt: Date.now() }
+            try {
+              const r = await $.process.run(
+                w.host === 'local' ? ['python3', '-', 'status', w.pane] : ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.host, remote],
+                { stdin: script, timeoutMs: 25_000 },
+              )
+              const d = withBg(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
+              if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
+              return { ...base, state: d.state,  // a reply ending on a question is still a finished reply: WAITING until marked read, then FINISHED
+                activity: nowLine(d), reply: d.reply ?? '', usage: d.usage }
+            } catch (err) {
+              return { ...base, state: 'error', activity: String(err).slice(0, 120) }
+            }
+          }),
+        )
+        await update($, rows, () => fresh)
+        // confirms made in the browser come in through the shared file
+        const file = await $.fs.read(`${cwd}/dispatch/seen.json`).then(t => JSON.parse(t) as Record<string, string>).catch(() => ({}) as Record<string, string>)
+        // replies already there when the pane starts count as confirmed
+        const merged = { ...Object.fromEntries(fresh.map(r => [r.name, sig(r.reply)])), ...(await read($, seen)), ...file }
+        await update($, seen, () => merged)
+        if (JSON.stringify(merged) !== JSON.stringify(file)) await $.fs.write(`${cwd}/dispatch/seen.json`, JSON.stringify(merged))
+        await snapshot($)
+      } catch (err) {
+        $.ui.status(`dispatch-board: ${String(err).slice(0, 80)}`)
+      } finally {
+        polling = false
+      }
+    }
+
+    const readLog = async () => {
+      try {
+        const board = await readBoard()
+        const md = await $.fs.read(`${cwd}/dispatch/log.md`)
+        const list = parseLog(md, [...board.workers.map(w => w.name), 'dispatch'])
+        const old = await read($, log)
+        if (old.length === list.length) return
+        await update($, log, () => list)
+        await snapshot($)
+      } catch {
+        // no ledger yet: keep the timeline empty
+      }
+    }
+
+    const readInfo = async () => {
+      try {
+        const board = await readBoard()
+        const script = await $.fs.read(`${$.plugin.root}/assets/info.py`)
+        const ask = async (argv: string[]): Promise<Info> => {
+          const r = await $.process.run(argv, { stdin: script, timeoutMs: 40_000 })
+          return JSON.parse(r.stdout.trim().split('\n').pop() || '{}')
+        }
+        const got = await Promise.all([
+          ...board.workers.map(async w => {
+            const remote = `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - ${w.pane}`
+            const i = await ask(w.host === 'local' ? ['python3', '-', w.pane] : ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.host, remote]).catch(() => ({}) as Info)
+            return [w.name, { ...i, project: w.project ?? i.project }] as const
+          }),
+          ...(board.dispatch ? [ask(['python3', '-', board.dispatch.pane]).catch(() => ({}) as Info).then(i => ['dispatch', i] as const)] : []),
+        ])
+        // a fresh /clear has no model yet: keep the one seen before
+        await update($, info, old => Object.fromEntries(got.map(([k, i]) => [k, { ...i, model: i.model ?? old[k]?.model }])))
+        await snapshot($)
+      } catch {
+        // keep what is there
+      }
+    }
+
+    void poll()
+    void readLog()
+    void readInfo()
+    $.clock.every(INFO_MS, () => void readInfo())
+    $.clock.every(POLL_MS, () => void poll())
+    $.clock.every(LOG_MS, () => void readLog())
+    // animate only while someone works or waits on a question: an idle board does not redraw
+    $.clock.every(FRAME_MS, async () => {
+      const now = await read($, rows)
+      if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu')) await update($, tick, n => (n + 1) % 1000)
+    })
+
+    return next(e)
+  })
+
+  // Every session with this plugin, worker or master, leaves its account's limits where worker.py status reads them:
+  // "<5h %> <reset> <week %> <reset> <written>", epoch seconds, "-" = none. Limits are per login, so one file per HOME.
+  on('session.measure', async ($, e, next) => {
+    if (e.changed.includes('rateLimits')) {
+      const home = await $.env.get('HOME')
+      if (home) await $.fs.write(`${home}/.claude/dispatch-usage`, usageLine(e.rateLimits, Date.now())).catch(() => undefined)
+    }
+    return next(e)
+  })
+
+  on('session.state', async ($, e, next) => {
+    const was = await read($, me)
+    await update($, me, () => e.status)
+    if (root !== '.' && was !== e.status) await snapshot($)
+    return next(e)
+  })
+
+  on('command.run', { command: 'workers' }, async $ => {
+    await reopen($)
+    return { text: 'Dispatch pane opened.' }
+  })
+
+  on('ui.close', { id: PANE }, async ($, e, next) => {
+    await update($, closed, () => true)
+    return next(e)
+  })
+
+  // a closed pane leaves one line above the prompt to bring it back
+  on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
+    if (root === '.' || e.props.hasSurvey || !(await read($, closed))) return next(e)
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const opened = await read($, seen)
+    const list = (await read($, rows)).map(r => shown(r, opened))
+    const n = (st: string) => list.filter(r => r.state === st).length
+    return (
+      <Box gap={1}>
+        <Text wrap="truncate-end">
+          <Text color="claude" bold>✻ Dispatch </Text>
+          <Text color="warning">✳ {n('busy')}</Text>
+          <Text color="error">  ? {n('menu')}</Text>
+          <Text color="success">  ✓ {n('idle')}</Text>
+        </Text>
+        <Button key="reopen" hotkey="d" variant="primary" label="Open the dispatch pane" onPress={() => void reopen($)}>
+          Open pane (d)
+        </Button>
+      </Box>
+    )
+  })
+
+  on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
+    const { Box, Text, Button } = $.ui.resolve(e)
+    const opened = await read($, seen)
+    const raw = await read($, rows)
+    const list = raw.map(r => shown(r, opened))
+    const entries = await read($, log)
+    const { open, density = 2 } = await read($, view)
+    const t = await read($, tick)
+    const self = await read($, me)
+    const infos = await read($, info)
+    const board = await readBoardFor($)
+    const where = (name: string) => {
+      const w = board?.workers.find(x => x.name === name)
+      const i = infos[name] ?? {}
+      return w ? [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', i.project ?? ''].filter(Boolean).join(' › ')
+        : ['this machine', i.project ?? ''].filter(Boolean).join(' › ')
+    }
+    const who = (name: string) => {
+      const i = infos[name] ?? {}
+      return [shortModel(i.model), i.email, i.plan].filter(Boolean).join(' · ') || 'account…'
+    }
+    const Used = ({ name }: { name: string }) => {
+      const u = raw.find(x => x.name === name)?.usage
+      const s = usageText(u)
+      return s ? <Text color={usageColor(u)}> · {s}</Text> : null
+    }
+    const Meta = ({ name }: { name: string }) => density >= 2 ? (
+      <Box flexDirection="column">
+        <Text dimColor wrap="truncate-end">⌂ {where(name)}</Text>
+        <Text wrap="truncate-end"><Text dimColor>◇ {who(name)}</Text><Used name={name} /></Text>
+      </Box>
+    ) : (
+      <Text wrap="truncate-end"><Text dimColor>⌂ {where(name)} · {shortModel(infos[name]?.model) || '…'}</Text><Used name={name} /></Text>
+    )
+    const toggle = (what: string) => update($, view, v => ({ ...v, open: v.open === what ? '' : what }))
+    // back: forget the confirm so the reply reads WAITING again
+    const confirm = async (what: string, back = false) => {
+      const r = raw.find(x => x.name === what)
+      if (!r) return
+      const next = { ...(await read($, seen)), [what]: back ? '' : sig(r.reply) }
+      await update($, seen, () => next)
+      // confirming closes the card's reply and ledger
+      await update($, view, v => afterConfirm(v, what, back))
+      await $.fs.write(`${root}/dispatch/seen.json`, JSON.stringify(next))
+    }
+    const webIsOn = await read($, webOn)
+    const toggleWeb = async () => {
+      if (web) {
+        await web.return({ code: 0, signal: null } as unknown as ProcessSpawnResult)
+        web = undefined
+        return update($, webOn, () => false)
+      }
+      const stream = $.process.spawn({ argv: ['python3', `${$.plugin.root}/web/server.py`, root, '--port', String(WEB_PORT)] })
+      web = stream
+      await update($, webOn, () => true)
+      // the loop is the server's life: Stop, the session ending or a reload ends it
+      void (async () => {
+        try {
+          for await (const _ of stream) { /* drain */ }
+        } catch (err) {
+          $.ui.toast(`web board: ${String(err).slice(0, 80)}`)
+        } finally {
+          if (web === stream) web = undefined
+          await update($, webOn, () => false)
+        }
+      })()
+      const url = `http://127.0.0.1:${WEB_PORT}`
+      await $.process.run(['open', url]).catch(() => $.process.run(['xdg-open', url])).catch(() => $.ui.toast(`web board: ${url}`))
+    }
+    const resize = (d: number) => update($, view, v => ({ ...v, density: Math.min(2, Math.max(0, (v.density ?? 2) + d)) }))
+    const metaRows = density >= 2 ? 2 : 1
+
+    const look = {
+      busy: { label: ' WORKING ', color: 'warning' },
+      idle: { label: ' FINISHED ', color: 'success' },
+      menu: { label: ' WAITING ', color: 'error' },
+      error: { label: ' OFFLINE ', color: 'inactive' },
+      checking: { label: ' CHECKING ', color: 'inactive' },
+    } as const
+    const colorOf = (who: string) => {
+      const r = list.find(x => x.name === who)
+      return r ? look[r.state].color : 'inactive'
+    }
+    const kindColor: Record<string, string> = { done: 'success', asked: 'suggestion', note: 'inactive' }
+    const glyph = (k: string) => (k === 'done' ? '✓' : k === 'asked' ? '→' : '·')
+    const hms = (n: number) => new Date(n).toTimeString().slice(0, 8) // local time
+    const icon = (st: string) => (st === 'busy' ? SPIN[t % SPIN.length] : st === 'menu' ? '?' : st === 'idle' ? '✓' : '×')
+    const count = (st: Row['state']) => list.filter(r => r.state === st).length
+
+    const lastOf = (who: string, kind: string) =>
+      [...entries].reverse().find(en => en.who === who && en.kind === kind)
+    const indexOf = (en?: Entry) => (en ? entries.indexOf(en) : -1)
+
+    const Arrow = ({ en }: { en: Entry }) => (
+      <Text>
+        <Text color={colorOf(en.from)} bold>{short(en.from)}</Text>
+        <Text color="suggestion"> → </Text>
+        <Text color={colorOf(en.who)} bold>{short(en.who)}</Text>
+        <Text> </Text>
+      </Text>
+    )
+    const Mascot = ({ state, color }: { state: string; color: string }) => !showMascot ? <Box /> : (
+      <Box flexDirection="column" flexShrink={0}>
+        {mascot(state, t).map(line => <Text color={color}>{line}</Text>)}
+      </Box>
+    )
+
+    // dispatch: this session
+    const meState = self === 'busy' ? 'busy' : self === 'waiting' ? 'menu' : 'idle'
+    const meLook = self === 'busy' ? look.busy : self === 'waiting' ? look.menu : look.idle
+    const lastAny = entries[entries.length - 1]
+
+    const history = open === '' ? [] : open === 'all' ? entries
+      : open === 'dispatch' ? entries.filter(en => en.who === '' || en.from !== '')
+      : entries.filter(en => en.who === open || en.from === open)
+    const cols = Math.max(20, (e.props.bodyColumns ?? 60) - 1) // one column spare: wide glyphs
+    // mascot 9 + gap 1 + tree 3 + border 2 + padding 2: below this the text would be squeezed out
+    const showMascot = density >= 1 && cols >= 58
+    const showRole = cols >= 46
+
+    // the history of a card opens right under it; all entries, the body scrolls
+    const historyBox = (who: string) => open !== who ? null : (
+          <Box flexDirection="column" borderStyle="single" borderColor="claude" paddingX={1}>
+            <Box justifyContent="space-between" gap={1}>
+              <Text bold wrap="truncate-end">{open === 'all' ? 'All history' : `${open} history`}</Text>
+              <Button key="close" role="dismiss" hotkey="x" dimColor onPress={() => update($, view, () => ({ open: '' }))}>
+                Close
+              </Button>
+            </Box>
+            {(() => {
+              // the worker's last reply in full, read from its transcript by worker.py (no model call)
+              const reply = list.find(x => x.name === who)?.reply
+              return reply ? (
+                <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
+                  <Text color="suggestion" bold>Last reply</Text>
+                  <Text wrap="wrap">{reply}</Text>
+                </Box>
+              ) : null
+            })()}
+            {(() => {
+              const r = raw.find(x => x.name === who)
+              return r && unseen(r, opened) ? (
+                <Box paddingX={1}>
+                  <Button key="confirm" hotkey="c" variant="primary" label={`Confirm ${who} reply`} onPress={() => confirm(who)}>
+                    Mark read (c)
+                  </Button>
+                </Box>
+              ) : r && r.state === 'idle' && r.reply ? (
+                <Box paddingX={1}>
+                  <Button key="unconfirm" hotkey="u" label={`Mark ${who} reply unread`} onPress={() => confirm(who, true)}>
+                    Mark unread (u)
+                  </Button>
+                </Box>
+              ) : null
+            })()}
+            {/* a hard line so the reply above never reads as part of the ledger below */}
+            <Text dimColor wrap="truncate-end">── Ledger {'─'.repeat(Math.max(4, cols - 16))}</Text>
+            {history.length === 0 && <Text dimColor>No entries</Text>}
+            {[...history].reverse().map(en => (
+              <Text wrap="wrap">
+                <Text dimColor>{en.time.slice(6)} </Text>
+                <Text color={kindColor[en.kind] ?? 'inactive'}>{glyph(en.kind)} </Text>
+                {en.from ? <Arrow en={en} /> : <Text color={colorOf(en.who)} bold>{en.who ? `${short(en.who)} ` : ''}</Text>}
+                <Text>{en.text}</Text>
+              </Text>
+            ))}
+          </Box>
+    )
+
+    return (
+      <Box flexDirection="column">
+        <Box justifyContent="space-between" paddingX={1}>
+          <Text bold color="claude" wrap="truncate-end">{self === 'busy' || list.some(r => r.state === 'busy') ? SPIN[t % SPIN.length] : '✻'} Dispatch</Text>
+          <Box flexShrink={0} gap={1}>
+            <Text>
+              <Text color="warning">{SPIN[t % SPIN.length]} {count('busy')}</Text>
+              <Text color="error">  ? {count('menu')}</Text>
+              <Text color="success">  ✓ {count('idle')}</Text>
+            </Text>
+            <Button key="web" label={webIsOn ? 'Stop web board' : 'Open web board'} hotkey="w" variant={webIsOn ? 'primary' : 'secondary'} onPress={toggleWeb}>
+              {webIsOn ? 'Web ●' : 'Web ○'}
+            </Button>
+            <Button key="smaller" label="−" hotkey="-" dimColor={density === 0} onPress={() => resize(-1)} />
+            <Button key="bigger" label="+" hotkey="=" dimColor={density === 2} onPress={() => resize(1)} />
+          </Box>
+        </Box>
+
+        <Box flexDirection="column" overflowY="scroll">
+
+        {density === 0 ? (
+          <Button key="card-dispatch" label="dispatch history" hotkey="0" onPress={() => toggle('dispatch')}>
+            <Text wrap="truncate-end">
+              <Text color={meLook.color} bold>{icon(meState)} </Text>
+              <Text bold>dispatch </Text>
+              <Text inverse color={meLook.color}>{meLook.label}</Text>
+              <Text dimColor> {lastAny ? lastAny.text : ''}</Text>
+            </Text>
+          </Button>
+        ) : (
+        <Button key="card-dispatch" label="dispatch history" hotkey="0" onPress={() => toggle('dispatch')}>
+          <Box width={cols - 1} borderStyle="double" borderColor={open === 'dispatch' ? 'claude' : meLook.color} paddingX={1} gap={1}>
+            <Mascot state={meState} color={self === 'idle' ? 'inactive' : self === 'busy' ? 'claude' : 'error'} />
+            <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+              <Box justifyContent="space-between" gap={1} height={1}>
+                <Box flexShrink={1}>
+                  <Text wrap="truncate-end">
+                    <Text bold>dispatch</Text>
+                    {showRole && <Text dimColor>  this session</Text>}
+                  </Text>
+                </Box>
+                <Box flexShrink={0} height={1} alignSelf="flex-start">
+                  <Text inverse color={meLook.color}>{meLook.label}</Text>
+                </Box>
+              </Box>
+              <Meta name="dispatch" />
+              <Text wrap="truncate-end">
+                <Text color={meLook.color}>Now   </Text>
+                <Text>{self === 'busy' ? 'relaying and writing up' : self === 'waiting' ? 'waiting for your answer' : 'waiting for your next request'}</Text>
+              </Text>
+              <Text wrap="truncate-end" dimColor>
+                <Text>Last  </Text>
+                <Text>{lastAny ? `${lastAny.time.slice(6)}  ${lastAny.who && lastAny.who !== 'dispatch' ? short(lastAny.who) + ' · ' : ''}${lastAny.text}` : '-'}</Text>
+              </Text>
+            </Box>
+          </Box>
+        </Button>
+        )}
+
+        {historyBox('dispatch')}
+        {list.length === 0 && <Text dimColor>  └─ reading workers…</Text>}
+        {arrange(list, board?.groups).map(({ r, n, header, lead }, i) => <Box flexDirection="column">{header && <Text color="suggestion" bold wrap="truncate-end"> {header}</Text>}{(() => {
+          const done = lastOf(r.name, 'done')
+          const asked = lastOf(r.name, 'asked')
+          const pending = asked && indexOf(asked) > indexOf(done) ? asked : undefined
+          const color = look[r.state].color
+          const height = 2 + 1 + metaRows + 1 + (pending ? 1 : 0) + 1
+          const isLast = i === list.length - 1
+          if (density === 0) {
+            return (
+              <Box>
+                <Text dimColor>{isLast ? ' └─' : ' ├─'}</Text>
+                <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={String(n)} onPress={() => toggle(r.name)}>
+                  <Text wrap="truncate-end">
+                    <Text color={color} bold>
+                      {icon(r.state)}{' '}
+                    </Text>
+                    <Text bold>{lead ? '★ ' : ''}{r.name} </Text>
+                    <Text inverse color={color}>{look[r.state].label}</Text>
+                    <Text> {pending?.from ? `${short(pending.from)}→ ` : ''}{r.activity}</Text>
+                  </Text>
+                </Button>
+              </Box>
+            )
+          }
+          const tree = Array.from({ length: height }, (_, k) => (k === 1 ? (isLast ? ' └─' : ' ├─') : k > 1 && isLast ? '   ' : ' │ '))
+          return (
+            <Box>
+              <Box flexDirection="column" flexShrink={0}>
+                {tree.map(line => <Text dimColor>{line}</Text>)}
+              </Box>
+              <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={String(n)} onPress={() => toggle(r.name)}>
+                <Box width={cols - 4} borderStyle="round" borderColor={open === r.name ? 'claude' : color} paddingX={1} gap={1}>
+                  <Mascot state={r.state} color={r.state === 'menu' ? 'error' : r.state === 'busy' ? 'claude' : 'inactive'} />
+                  <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+                    <Box justifyContent="space-between" gap={1} height={1}>
+                      <Box flexShrink={1}>
+                        <Text wrap="truncate-end">
+                          <Text dimColor>{n} </Text>
+                          <Text bold>{lead ? '★ ' : ''}{r.name}</Text>
+                          {showRole && <Text dimColor>  {r.role}</Text>}
+                        </Text>
+                      </Box>
+                      <Box flexShrink={0} height={1} alignSelf="flex-start">
+                        <Text inverse color={color}>{look[r.state].label}</Text>
+                      </Box>
+                    </Box>
+                    <Meta name={r.name} />
+                    <Text wrap="truncate-end">
+                      <Text color={color}>Now   </Text>
+                      <Text>{r.activity || '-'}</Text>
+                    </Text>
+                    {pending && (
+                      <Text wrap="truncate-end">
+                        <Text color="suggestion">Task  </Text>
+                        {pending.from ? <Arrow en={pending} /> : <Text />}
+                        <Text>{pending.text}</Text>
+                      </Text>
+                    )}
+                    <Text wrap="truncate-end" dimColor>
+                      <Text>Last  </Text>
+                      <Text>{done ? `${done.time.slice(6)}  ${done.text}` : '-'}</Text>
+                    </Text>
+                  </Box>
+                </Box>
+              </Button>
+            </Box>
+          )
+        })()}{historyBox(r.name)}</Box>)}
+
+        <Box paddingX={1}>
+          <Button key="all" hotkey="a" variant={open === 'all' ? 'primary' : 'secondary'} onPress={() => toggle('all')}>
+            {open === 'all' ? 'Close history' : `All history (${entries.length})`}
+          </Button>
+        </Box>
+        {historyBox('all')}
+        <Box paddingX={1}>
+          <Text dimColor wrap="truncate-end">checked {hms(list[0]?.checkedAt ?? Date.now())} · click a card for its history</Text>
+        </Box>
+
+        </Box>
+      </Box>
+    )
+  })
+}

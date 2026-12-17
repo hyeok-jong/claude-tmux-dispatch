@@ -1,0 +1,198 @@
+# claude-tmux-dispatch
+
+**tmux로 Claude Code 여러 개를 지휘하는 멀티 에이전트 오케스트레이션.** Claude Code 대화 하나(*dispatch*)가 이미 tmux에 열려 있는 다른 Claude Code 대화들(내 컴퓨터, SSH 서버, docker 안)에 일을 맡기고, 답은 그 대화의 기록 파일에서 읽어 오고, 승인·선택 질문은 모두 나에게 가져오고, 전체 상황을 실시간 현황판에 보여 줍니다.
+
+**내 PC를 허브로 서버끼리 함께 일하기:** 서로 직접 연결되지 않는 두 SSH 서버(다른 기관, 서로 다른 방화벽 안, 네트워크·계정 공유 없음)도 함께 일하게 할 수 있습니다. 내 PC의 dispatch가 서버 A의 결과를 받아 서버 B의 일꾼에게 넘깁니다.
+
+[English README](README.md) · [가이드 (한국어)](docs/guide.ko.md) · [Guide (English)](docs/guide.md)
+
+
+> [!IMPORTANT]
+> **가져다 쓰거나 고쳐서 배포한다면 출처를 꼭 밝혀 주세요.** MIT 라이선스라 자유롭게 쓰고 고치고 배포할 수 있습니다. MIT 조건대로 [LICENSE](LICENSE)의 저작권 고지는 그대로 두어야 하고, 더해서 이 저장소를 바탕으로 만든 것에는 링크와 함께 출처를 적어 주시길 부탁드립니다. 예:
+> `Based on claude-tmux-dispatch (https://github.com/hyeok-jong/claude-tmux-dispatch)`
+
+![dispatch 대화가 두 일을 맡기고, 일꾼의 승인 질문을 전하고, 결과를 알리는 장면. 오른쪽은 실시간 현황판](docs/images/demo.gif)
+
+*데모용 가짜 프로젝트로 실제로 돌려 녹화했습니다(빠르게 재생). 이메일·기기 이름·경로는 바꿨습니다.*
+
+## 왜 만들었나
+
+Claude Code 대화를 프로젝트마다, GPU 서버에, 컨테이너 안에 여러 개 열어 두고 쓰고 있다면, 그중 하나가 나머지를 지휘하게 할 수 있습니다.
+
+- **이미 열어 둔 대화에 붙습니다.** 일은 일꾼의 평소 대화 안에서, 그 대화의 기록·프로젝트·로그인 그대로 진행됩니다. 언제든 `tmux attach`로 들어가 지켜보거나 직접 끼어들 수 있습니다.
+- **서로 닿지 않는 서버 사이의 다리.** 각 서버에 SSH로 닿는 기계는 내 PC 하나면 됩니다. 서버 A가 계산하면 dispatch가 결과를 옮기고(`scp` A → 내 PC → B) 서버 B의 일꾼에게 비교·이어 하기·합치기를 시킵니다. 서버끼리는 연결도, 계정 공유도, 서로의 존재를 알 필요도 없습니다.
+
+```mermaid
+flowchart LR
+  subgraph A["서버 A · 네트워크 1"]
+    WA["일꾼 A<br/>tmux 안 Claude Code"]
+  end
+  subgraph H["내 PC · dispatch (허브)"]
+    M["dispatch"]
+  end
+  subgraph B["서버 B · 네트워크 2"]
+    WB["일꾼 B<br/>tmux 안 Claude Code"]
+  end
+  M <-- "SSH: 일과 답<br/>scp: 결과" --> WA
+  M <-- "SSH: 일과 답<br/>scp: 결과" --> WB
+  WA x-. "직접 연결 없음<br/>계정 공유 없음" .-x WB
+```
+
+- **내 컴퓨터, SSH 서버, docker 모두 같은 방식.** 표준 라이브러리만 쓰는 작은 Python 스크립트(`worker.py`)를 `ssh`로 흘려 보내 실행합니다. 일꾼 쪽에는 설치할 것이 없습니다.
+- **고르는 것은 늘 나.** 일꾼이 승인이나 선택을 물으면 dispatch가 질문과 선택지를 그대로 보여 주고, 내가 고른 번호만 넣습니다.
+- **답은 화면이 아니라 기록 파일에서.** `worker.py`가 일꾼의 `~/.claude/projects/*.jsonl`을 따라가다 그 차례가 끝나는 순간 돌아오므로, 답이 잘리거나 줄바꿈에 깨지지 않습니다.
+- **지휘하는 쪽 토큰이 적게 듭니다.** 일꾼은 답 끝에 3줄 `Summary:`를 붙이고 dispatch는 그것만 읽습니다. 전문은 현황판에서 봅니다.
+- **실시간 현황판**(Claude Code mod)이 대화 옆 칸과 브라우저에 뜹니다. 일꾼마다 상태, 지금 하는 일, 모델, 계정, 5시간·주간 한도 사용량, 장부 타임라인. 모델을 부르지 않습니다.
+
+| | tmux-dispatch | [bassimeledath/dispatch](https://github.com/bassimeledath/dispatch) | [claude-squad](https://github.com/smtg-ai/claude-squad) |
+|---|---|---|---|
+| 누가 지휘하나 | Claude 대화 | Claude 대화 | 사람이 TUI에서 |
+| 일꾼 | tmux에 **열어 둔** 대화형 세션 | 새로 띄우는 headless 실행·하위 에이전트 | 일마다 새 세션 |
+| SSH 서버의 일꾼 | 됨 (그 서버의 docker도) | 안 됨 | 안 됨 |
+| **서로 닿지 않는 서버끼리 함께 일하기** (내 PC가 허브) | **됨** | 안 됨 | 안 됨 |
+| 일꾼의 질문 | 나에게 전하고 내가 고름 | 파일로 돌려받음 | 각 세션에서 직접 |
+| 답을 읽는 곳 | 일꾼의 기록 파일 | IPC 파일 | — |
+| 현황판 | 터미널 칸 + 웹 | — | TUI |
+
+[Tmux-Orchestrator](https://github.com/Jedward23/Tmux-Orchestrator)도 tmux 안에서 Claude끼리 지휘하는 방식입니다.
+
+일이 여러 기계에 흩어져 있고 대화를 내 것으로 계속 두고 싶다면 tmux-dispatch, 여러 회사 모델로 짧은 백그라운드 일꾼을 돌리려면 bassimeledath/dispatch, 세션을 손으로 오가며 관리하려면 claude-squad가 맞습니다.
+
+## 필요한 것
+
+- dispatch 기계와 각 일꾼 기계에 [Claude Code](https://code.claude.com), 그 기계에서 로그인돼 있을 것.
+- 일꾼이 도는 곳마다 `tmux`, Python 3.8 이상 (macOS·Linux). 일꾼은 **tmux 안에서** 켜야 합니다.
+- 원격 일꾼: dispatch 기계에서 쓸 SSH 키, 가능하면 연결 재사용(`ControlMaster`, 가이드 참고).
+- 현황판은 mod를 지원하는 Claude Code가 필요합니다(`claude plugin test`가 되는 판). 없어도 나머지는 다 됩니다.
+
+## 설치
+
+```bash
+git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-dispatch && ~/.claude-tmux-dispatch/install.sh
+```
+
+스킬을 `~/.claude/skills/tmux-dispatch`에 연결하고, 현황판을 `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`에 넣습니다(먼저 사본을 남김). 스킬만 설치하려면 `--no-board`. 설정을 건드리지 않고 현황판만 써 보려면 `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
+
+## 빠르게 시작
+
+```bash
+# 1. 일꾼: 아무 프로젝트에서, tmux 안에서
+tmux new -s web -c ~/code/web-app 'claude'
+
+# 2. dispatch: 전용 폴더에서, 역시 tmux 안에서
+mkdir -p ~/dispatch-home && cd ~/dispatch-home && git init
+tmux new -s dispatch 'claude'
+```
+
+dispatch 대화에 이렇게 말합니다.
+
+> Use tmux-dispatch. The worker "web" is the Claude in tmux pane web:0.0. Ask it to make the failing tests pass and commit. Show me any question it asks.
+
+(한국어로 말해도 됩니다: "tmux-dispatch로 web:0.0 창의 Claude에게 실패하는 테스트를 고치고 커밋하라고 시켜. 질문하면 나한테 보여 줘.")
+
+dispatch가 창을 찾아 머리말(`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`)을 붙여 일을 보내고, 기다리고, 질문을 전하고, 끝나면 한 줄로 알립니다. 현황판을 쓰려면 `dispatch/board.json`을 만들어 달라고 하고(예: [`examples/dispatch/`](examples/dispatch/)) `claude --continue`로 다시 켭니다.
+
+명령과 출력까지 한 단계씩 따라 하는 설명은 [가이드](docs/guide.ko.md)에 있습니다.
+
+## 동작 원리
+
+```mermaid
+flowchart LR
+  you([나]) <--> M
+  subgraph local["내 컴퓨터"]
+    M["dispatch<br/>Claude Code + tmux-dispatch 스킬"]
+    B["현황판 칸 · 웹 현황판<br/>(Claude Code mod)"]
+    L[("dispatch/log.md<br/>장부")]
+    W1["일꾼: web<br/>tmux 안 Claude Code"]
+  end
+  subgraph gpu["gpu-box (SSH)"]
+    W2["일꾼: trainer<br/>tmux 안 Claude Code"]
+    subgraph box["docker: eval-box"]
+      W3["일꾼: eval<br/>tmux 안 Claude Code"]
+    end
+  end
+  M -- "python3 worker.py ask / choose" --> W1
+  M -- "ssh gpu-box python3 - #lt; worker.py" --> W2
+  M -- "ssh … docker exec -i eval-box python3 -" --> W3
+  M --> L
+  L --> B
+  B -- "20초마다 worker.py status" --> W1 & W2 & W3
+```
+
+```mermaid
+sequenceDiagram
+  actor U as 나
+  participant M as dispatch
+  participant P as worker.py
+  participant T as tmux 창
+  participant C as 일꾼 Claude
+  participant J as 기록 파일 (.jsonl)
+  U->>M: "web에서 실패하는 테스트 고쳐"
+  M->>P: ask web:0.0 --from … --b64 …
+  P->>T: capture-pane: Claude가 도는가? 질문이 떠 있나?
+  P->>T: 머리말 #id + 메시지 붙여 넣고 Enter
+  P->>T: 입력 칸이 비었나? (아니면 Enter, 최대 3번)
+  T->>C: 새 사용자 메시지
+  C->>J: #id가 든 user 항목, 이어서 답
+  loop 2초마다
+    P->>J: #id 뒤의 새 줄 읽기
+    P->>T: capture-pane: 질문 화면인가?
+  end
+  opt 승인·선택 질문
+    P-->>M: {"state":"menu","screen":[…]}
+    M-->>U: 질문과 선택지를 그대로
+    U->>M: "1"
+    M->>P: choose web:0.0 1, 그다음 wait --id
+  end
+  C->>J: turn_duration (차례 끝)
+  P-->>M: {"id","session_id","summary"}
+  M->>M: dispatch/log.md에 장부 한 줄
+  M-->>U: "web: 끝, 커밋 06fc150, 테스트 4개 통과"
+```
+
+서버 사이 따라 하기: [서로 닿지 않는 두 서버 잇기](docs/guide.ko.md#서로-닿지-않는-두-서버-잇기). 질문 화면 감지, 대기열에 들어간 메시지, 백그라운드 일, 현황판은 [가이드](docs/guide.ko.md#동작-원리)에 자세히 있습니다.
+
+## 화면
+
+모두 같은 데모 실행에서 찍었습니다.
+
+| dispatch가 일꾼의 승인 질문을 전함 | 일꾼 자신의 창 |
+|---|---|
+| ![](docs/images/master-relays-question.png) | ![](docs/images/worker-question.png) |
+
+| 현황판: 두 일꾼이 내 답을 기다림 | 웹 현황판: 답 전문과 장부 |
+|---|---|
+| ![](docs/images/master-working.png) | ![](docs/images/web-board.png) |
+
+## 저장소 구성
+
+```
+install.sh                         스킬 연결, 현황판 불러오기
+skills/tmux-dispatch/
+  SKILL.md                         dispatch Claude가 따르는 규칙
+  references/targets.md            내 컴퓨터·SSH·docker 일꾼에 닿는 법과 함정
+  scripts/worker.py                status · screen · ask · wait · choose · esc · stop
+  scripts/test_worker.py           실제 화면·기록으로 만든 자체 시험
+  board/                           Claude Code mod: 현황판 칸, 웹 현황판, 시험
+examples/dispatch/                 board.json, workers.md, log.md
+docs/guide.md, guide.ko.md         동작 원리, 따라 하기, 사용 예, 문제 해결
+docs/demo/render.py                화면 그림을 만든 방법 (tmux 캡처 → PNG/GIF, 개인 정보 가림)
+```
+
+## 시험
+
+```bash
+python3 skills/tmux-dispatch/scripts/test_worker.py       # worker.py, tmux 없이
+claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (16개)
+```
+
+## 안전
+
+- `worker.py`는 Claude가 돌지 않는 창에는 넣지 않습니다. 셸이면 글이 명령으로 실행되기 때문입니다.
+- 질문이 떠 있는 동안 `ask`는 거부합니다. 붙여 넣은 뒤의 Enter가 무언가를 승인하는 일이 없습니다.
+- 범위를 정해 주지 않는 한("테스트 실행은 묻지 말고 허용") dispatch는 스스로 고르지 않습니다.
+- 현황판은 `claude auth status`와 `~/.claude.json`의 비밀이 아닌 항목만 읽고, 토큰은 읽지 않습니다. 웹 현황판은 `127.0.0.1`에서만 열립니다.
+
+## 라이선스
+
+[MIT](LICENSE). 저작권 고지는 그대로 두고, 가져다 쓰거나 고칠 때는 링크와 함께 이 저장소를 출처로 밝혀 주세요(맨 위 안내 참고).

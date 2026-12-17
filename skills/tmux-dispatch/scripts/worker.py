@@ -1,0 +1,370 @@
+"""Drive a Claude Code session that is already open in tmux: see it, send to it, answer its questions, stop it.
+
+Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the script goes on stdin:
+  ssh host "python3 - <cmd> <tmux-target> [options]" < worker.py      (docker: ... docker exec -i box python3 - ...)
+
+  status <t>                      {"state": idle|busy|menu, "screen": [...], "task", "step", "reply", "bg", "stalled", "usage"}
+                                  menu = a permission or choice question is up, bg = background shells still running,
+                                  stalled = why they look stuck (else ""), usage = account 5h/week limit % (see usage())
+                                  task/step/reply: last request, last tool call and last reply text, read from the transcript
+  screen <t> [--lines N]          the last N screen lines as text
+  ask <t> --from "<machine · project>" [--b64 MSG | stdin] [--timeout S] [--no-wait]
+                                  paste the message and wait for the reply -> {"id","session_id","summary","chars"} (--full: "result")
+                                  a question comes up while waiting -> {"id","state":"menu","screen":[...]}  (answer, then `wait`)
+  wait <t> [--id ID] [--timeout S]  keep waiting for the reply to message ID; without --id, for the next turn that ends
+  choose <t> N [--b64 TEXT]       answer the question on screen with option N (TEXT: typed after it, for "type something else")
+                                  a list without numbers (the folder-trust question): N counts its lines from the top
+  esc <t>                         interrupt what it is doing
+  stop <t>                        leave Claude with /exit (refuses while busy or on a question)
+
+`ask` never presses Enter on a question: with a menu up it refuses and returns the screen, so nothing gets approved by accident.
+"""
+import argparse, base64, datetime, glob, json, os, re, subprocess, sys, time
+
+MENU = re.compile(r"^\s*❯\s*\d+\.\s")
+
+
+FULL = False  # --full: the whole reply; by default the master reads only the worker's Summary: block (saves its tokens)
+
+
+def brief(text):
+    """The reply as the master should read it: the last 'Summary:' block, else the last 600 chars, plus the full length."""
+    if FULL:
+        return {"result": text}
+    i = text.rfind("Summary:")
+    return {"summary": text[i:].strip() if i >= 0 else text[-600:], "chars": len(text)}
+
+
+def out(d, code=0):
+    print(json.dumps(d, ensure_ascii=False)); sys.exit(code)
+
+
+def tm(*a):
+    return subprocess.run(["tmux", *a], capture_output=True, text=True, check=True).stdout
+
+
+USAGE_FILE = "~/.claude/dispatch-usage"
+
+
+def usage(t, now=None):
+    """Account limits as the board plugin's session.measure hook leaves them in ~/.claude/dispatch-usage (one file per
+    login, and limits are per account). "<5h %> <reset> <week %> <reset> <written>", epoch seconds, "-" = none.
+    -> {"five": %, "five_reset": epoch, "week": %, "week_reset": epoch, "at": epoch}; a limit past its reset is dropped (stale)."""
+    try:
+        v = open(os.path.expanduser(USAGE_FILE)).read().strip()
+    except OSError:
+        return {}
+    w = v.split()
+    if len(w) != 5:
+        return {}
+    num = lambda s: float(s) if re.fullmatch(r"\d+(\.\d+)?", s) else None
+    now = now or time.time()
+    d = {}
+    for k, p, r in (("five", w[0], w[1]), ("week", w[2], w[3])):
+        if num(p) is not None and not (num(r) and num(r) <= now):
+            d[k], d[k + "_reset"] = round(num(p)), num(r)
+    if d:
+        d["at"] = num(w[4])
+    return d
+
+
+def screen(t, lines=40):
+    return [l.rstrip() for l in tm("capture-pane", "-p", "-t", t).splitlines() if l.strip()][-lines:]
+
+
+def plain_options(s):
+    """Lines of a list without numbers (folder trust, account switch): the cursor line just above the confirm hint and
+    its neighbours indented 2 more than it (past the `❯ `). Read up from the hint, so a `❯` echoed in the conversation
+    above the question is not taken for the cursor."""
+    end = next((i for i, l in enumerate(s) if "enter to confirm" in l.lower()), None)
+    cur = next((i for i in range(end - 1, max(end - 12, -1), -1) if re.match(r"^\s*❯\s+\S", s[i])), None) if end else None
+    if cur is None:
+        return []
+    ind = " " * (len(s[cur]) - len(s[cur].lstrip()) + 2)
+    opt = lambda l: l.startswith(ind) and l[len(ind):len(ind) + 1].strip() != ""
+    top, bot = cur, cur
+    while top > 0 and opt(s[top - 1]):
+        top -= 1
+    while bot + 1 < end and opt(s[bot + 1]):
+        bot += 1
+    return s[top:bot + 1]
+
+
+def state(t):
+    s = screen(t)
+    if any(MENU.match(l) for l in s) and any("esc to cancel" in l or "Do you want" in l for l in s):
+        return "menu", s
+    if plain_options(s):
+        return "menu", s
+    if any("esc to interrupt" in l or re.search(r"… \(\d+", l) for l in s):
+        return "busy", s
+    return "idle", s
+
+
+def bg(s):
+    """Background shells still running, from the footer ("· 1 shell ·"): idle at the prompt but not done."""
+    m = next((re.search(r"\b(\d+) shells?\b", l) for l in reversed(s[-4:]) if re.search(r"\b\d+ shells?\b", l)), None)
+    return int(m.group(1)) if m else 0
+
+
+def secs(etime):
+    """ps etime "[[dd-]hh:]mm:ss" -> seconds."""
+    d, _, hms = etime.rpartition("-")
+    n = 0
+    for part in hms.split(":"):
+        n = n * 60 + int(part)
+    return n + int(d or 0) * 86400
+
+
+def stalled(rows, root, min_s=1800):
+    """Background shells under root (Claude's Bash wrappers source shell-snapshots) all older than min_s with
+    their whole subtree near 0% CPU: a wait loop nothing will end (seen: a `pgrep -f` loop that matched itself for 6h).
+    rows: (pid, ppid, pcpu, etime_s, args). Returns a short reason or ""."""
+    kids = {}
+    for r in rows:
+        kids.setdefault(r[1], []).append(r)
+
+    def tree(pid):
+        return [r for k in kids.get(pid, []) for r in [k, *tree(k[0])]]
+
+    shells = [r for r in tree(root) if "shell-snapshots" in r[4]]
+    tops = [r for r in shells if not any(r[1] == o[0] for o in shells)]
+    if not tops or any(r[3] < min_s or r[2] + sum(c[2] for c in tree(r[0])) >= 1.0 for r in tops):
+        return ""
+    return f"{len(tops)} background shell(s) {min(r[3] for r in tops) // 60}m with no CPU"
+
+
+def stall(t):
+    try:
+        root = int(tm("display", "-p", "-t", t, "#{pane_pid}").strip())
+        ps = subprocess.run(["ps", "-eo", "pid=,ppid=,pcpu=,etime=,args="], capture_output=True, text=True).stdout
+        rows = [(int(a), int(b), float(c), secs(e), rest) for a, b, c, e, rest in
+                (l.split(None, 4) + [""] * (5 - len(l.split(None, 4))) for l in ps.splitlines() if l.strip())]
+        return stalled(rows, root)
+    except Exception:
+        return ""
+
+
+def must_be_claude(t):
+    # tmux names the pane after the binary; a native install can show a version number, so check the processes too.
+    cmd, pid = tm("display", "-p", "-t", t, "#{pane_current_command} #{pane_pid}").split()
+    if "claude" in cmd:
+        return
+    ps = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
+    for row in ps.splitlines():
+        p = row.split(None, 2)
+        if len(p) == 3 and pid in p[:2] and "claude" in p[2]:
+            return
+    out({"error": f"pane {t} runs '{cmd}', not claude"}, 2)  # never paste into a shell: it would run as commands
+
+
+def pending_input(t):
+    """Text still sitting in Claude's input box (between the last two ─── rules). The grey prompt suggestion Claude
+    Code shows in an empty box is drawn dim: drop dim text, so a suggestion does not read as an unsent message."""
+    raw = tm("capture-pane", "-e", "-p", "-t", t)
+    raw = re.sub(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)", "", raw, flags=re.M)
+    s = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw).replace("\xa0", " ").splitlines()
+    rules = [i for i, l in enumerate(s) if l.strip() and set(l.strip()) <= {"─"}]
+    box = "".join(s[rules[-2] + 1:rules[-1]]).replace("❯", "").strip() if len(rules) >= 2 else ""
+    # sent while busy, the message is queued and the box shows only this hint: that is sent, not pending
+    return bool(box) and box != "Press up to edit queued messages"
+
+
+def paste(t, text, verify=True):
+    """Paste and press Enter. A slow remote pane can swallow the Enter into the paste,
+    so check the input box emptied and press again, up to 3 times. Returns False if the text is still there."""
+    buf = f"dispatch-{os.getpid()}"  # one buffer per call: parallel asks sharing one buffer lost a paste
+    subprocess.run(["tmux", "load-buffer", "-b", buf, "-"], input=text, text=True, check=True)
+    tm("paste-buffer", "-d", "-b", buf, "-t", t)
+    time.sleep(0.5)
+    tm("send-keys", "-t", t, "Enter")
+    if not verify:
+        return True
+    for _ in range(3):
+        time.sleep(1.5)
+        if not pending_input(t):
+            return True
+        tm("send-keys", "-t", t, "Enter")
+    time.sleep(1.5)
+    return not pending_input(t)
+
+
+def projdir(t):
+    cwd = tm("display", "-p", "-t", t, "#{pane_current_path}").strip()
+    return os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cwd))
+
+
+def doing(t):
+    """What the worker is on, from the tail of its newest transcript (no model call):
+    task = first line of the last request typed in, step = what its last tool call does."""
+    files = glob.glob(projdir(t) + "/*.jsonl")
+    if not files:
+        return {}
+    path = max(files, key=os.path.getmtime)
+    size = os.path.getsize(path)
+    for start in (max(0, size - 3_000_000), 0):  # the last typed request may be further back: then read it all
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            lines = fh.read().splitlines()
+        task = step = reply = ""
+        rid = None
+        for ln in lines:
+            try:
+                e = json.loads(ln)
+            except ValueError:
+                continue
+            c = (e.get("message") or {}).get("content")
+            if e.get("type") == "user" and not e.get("isMeta"):
+                txt = c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c or [] if x.get("type") == "text")
+                # skip tool results, slash-command echoes and the dispatch header lines
+                body = [l.strip() for l in txt.splitlines() if l.strip() and not l.startswith(("[dispatch ·", "(Sent by a dispatch Claude", "<"))]
+                if body:
+                    task, step = body[0], ""
+            elif e.get("type") == "assistant":
+                said = "\n".join(x["text"] for x in c or [] if x.get("type") == "text")
+                if said:  # the last message that has text is the reply; one message can span several entries
+                    mid_ = (e.get("message") or {}).get("id")
+                    reply = reply + "\n" + said if mid_ == rid else said
+                    rid = mid_
+                for x in c or []:
+                    if x.get("type") == "tool_use":
+                        i = x.get("input") or {}
+                        d = i.get("description") or i.get("file_path") or i.get("pattern") or (i.get("command") or "").split("\n")[0]
+                        step = f"{x.get('name')}: {d}".strip()
+        if task or start == 0:
+            break
+    return {"task": task[:200], "step": step[:200], "reply": reply[-20_000:]}
+
+
+def wait(t, mid, timeout, since):
+    """Follow the one transcript that holds message `mid`; the turn is over at the turn_duration entry.
+    Without `mid`: the next turn that ends from now on (a worker woken by its own background task)."""
+    tag = ("#" + (mid or "")).encode()
+    proj, path, pos, buf = projdir(t), None, 0, b""
+    if mid is None:
+        files = glob.glob(proj + "/*.jsonl")
+        if not files:
+            out({"error": "no conversation record for this pane"}, 2)
+        path = max(files, key=os.path.getmtime)  # the open conversation is the one written last
+        pos = os.path.getsize(path)
+    texts, last = {}, None
+    read = mid is None  # with an id, a turn counts only once the message was read (not just queued)
+    end = time.time() + timeout
+    while time.time() < end:
+        if path is None and mid:
+            for f in glob.glob(proj + "/*.jsonl"):
+                if os.path.getmtime(f) < since - 5:
+                    continue
+                with open(f, "rb") as fh:
+                    data = fh.read()
+                i = data.find(tag)
+                if i >= 0:
+                    path, pos = f, data.rfind(b"\n", 0, i) + 1  # from the start of that line: it may be the "user" entry
+                    break
+        if path:
+            with open(path, "rb") as fh:
+                fh.seek(pos)
+                buf = fh.read()
+            cut = buf.rfind(b"\n") + 1  # only whole lines; the rest is read again next time
+            pos += cut
+            for ln in buf[:cut].splitlines():
+                try:
+                    e = json.loads(ln)
+                except ValueError:
+                    continue  # also drops a line cut in half at the starting position
+                m = e.get("message") or {}
+                if not read:
+                    # sent while busy, it is queued first, then read as a new turn ("user") or into the running one
+                    # ("attachment"); the turn that was running when it was queued is not its reply
+                    if e.get("type") in ("user", "attachment") and tag in ln:
+                        read, texts = True, {}
+                    continue
+                if e.get("type") == "assistant":
+                    last = m.get("id")
+                    texts.setdefault(last, []).extend(
+                        x["text"] for x in m.get("content") or [] if x.get("type") == "text")
+                elif e.get("type") == "system" and e.get("subtype") == "turn_duration":
+                    out({"id": mid, "session_id": os.path.basename(path)[:-6],
+                         **brief("\n".join(texts.get(last, [])))})
+        st, s = state(t)
+        if st == "menu":
+            out({"id": mid, "state": "menu", "screen": s[-25:]}, 3)
+        time.sleep(2)
+    out({"id": mid, "timeout": True, "state": state(t)[0], "screen": screen(t, 15)}, 1)
+
+
+ap = argparse.ArgumentParser()
+ap.add_argument("cmd", choices=["status", "screen", "ask", "wait", "choose", "esc", "stop"])
+ap.add_argument("target")
+ap.add_argument("n", nargs="?", type=int)
+ap.add_argument("--from", dest="sender")
+ap.add_argument("--b64")
+ap.add_argument("--id")
+ap.add_argument("--timeout", type=int, default=1800)
+ap.add_argument("--lines", type=int, default=40)
+ap.add_argument("--no-wait", action="store_true")
+ap.add_argument("--full", action="store_true")
+a = ap.parse_args()
+if a.id is not None and not a.id.strip():  # an empty --id would silently mean "wait for the next turn" and miss a reply already written
+    out({"error": "--id is empty; pass the id that ask returned"}, 2)
+FULL = a.full
+t = a.target
+must_be_claude(t)
+text = base64.b64decode(a.b64).decode() if a.b64 else None
+
+if a.cmd == "status":
+    st, s = state(t)
+    out({"state": st, "screen": s[-25:], **doing(t), "bg": bg(s), "stalled": stall(t) if bg(s) else "", "usage": usage(t)})
+if a.cmd == "screen":
+    print("\n".join(screen(t, a.lines))); sys.exit(0)
+if a.cmd == "esc":
+    tm("send-keys", "-t", t, "Escape"); time.sleep(1)
+    out({"state": state(t)[0]})
+if a.cmd == "stop":
+    st, s = state(t)
+    if st != "idle":
+        out({"error": f"worker is {st}; use esc or answer first", "screen": s[-15:]}, 2)
+    tm("send-keys", "-t", t, "C-u"); paste(t, "/exit", verify=False)  # a window opened as `claude` closes with it
+    out({"stopped": True})
+if a.cmd == "choose":
+    st, s = state(t)
+    opts = plain_options(s)
+    if st == "menu" and opts and not any(MENU.match(l) for l in s):
+        if a.n is None or not 1 <= a.n <= len(opts):
+            out({"error": f"no option {a.n} on screen", "screen": s[-25:]}, 2)
+        cur = next(i for i, l in enumerate(opts) if "❯" in l)  # the cursor can open on any line ("Go Back" did)
+        for _ in range(abs(a.n - 1 - cur)):
+            tm("send-keys", "-t", t, "Down" if a.n - 1 > cur else "Up"); time.sleep(0.3)
+        tm("send-keys", "-t", t, "Enter"); time.sleep(2)
+        st, s = state(t)
+        out({"chose": a.n, "option": opts[a.n - 1].strip(" ❯"), "state": st, "screen": s[-25:] if st == "menu" else []})
+    if st != "menu" or not any(re.match(rf"^\s*(❯\s*)?{a.n}\.\s", l) for l in s):
+        out({"error": f"no option {a.n} on screen (state {st})", "screen": s[-25:]}, 2)
+    tm("send-keys", "-t", t, str(a.n))
+    if text:
+        time.sleep(1); paste(t, text, verify=False)  # typed into the question's own field, not the input box
+    time.sleep(1)
+    st, s = state(t)
+    out({"chose": a.n, "state": st, "screen": s[-25:] if st == "menu" else []})
+if a.cmd == "wait":
+    wait(t, a.id, a.timeout, 0)
+
+# ask
+st, s = state(t)
+if st == "menu":
+    out({"error": "a question is waiting on screen; answer it with choose first", "state": st, "screen": s[-25:]}, 3)
+mid = os.urandom(4).hex()
+stamp = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M UTC%z")
+body = (text if text is not None else sys.stdin.read()).strip()
+since = time.time()
+# the worker takes anything typed into its pane as the user's words: say who is really asking, and ask for a
+# short Summary: the master reads only that
+sent = paste(t, f"[dispatch · {a.sender} · {stamp} · #{mid}]\n"
+         "(Sent by a dispatch Claude on the user's behalf, not typed by the user. "
+         "Stop and ask before anything that needs approval; dispatch relays the question to the user. "
+         "End your reply with a 'Summary:' of at most 3 lines: dispatch reads only that, the user reads the rest on the board.)\n" + body)
+if not sent:
+    out({"id": mid, "sent": False, "error": "message is still in the input box after 4 Enters", "screen": screen(t, 15)}, 1)
+if a.no_wait:
+    out({"id": mid, "sent": True})
+wait(t, mid, a.timeout, since)

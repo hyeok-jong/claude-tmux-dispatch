@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dispatch</title>
+<style>
+  :root {
+    --bg: #f5f5f3; --surface: #ffffff; --sunk: #efefec; --ink: #1c1d1f; --ink-soft: #5d6066; --line: #e2e2de;
+    --accent: #2f63c8; --claude: #c15f3c;
+    --working: #a46200; --waiting: #c4372a; --finished: #2c7a4b; --offline: #7d7f84;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Pretendard Variable", Pretendard, "Apple SD Gothic Neo", system-ui, sans-serif;
+    --r-s: 6px; --r-m: 10px;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #1b1c1e; --surface: #242528; --sunk: #1f2022; --ink: #e8e9eb; --ink-soft: #a2a6ac; --line: #34363a;
+      --accent: #7ea2ee; --claude: #d97757; --working: #e3a33b; --waiting: #f0705f; --finished: #5cbf85; --offline: #8a8e94;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #1b1c1e; --surface: #242528; --sunk: #1f2022; --ink: #e8e9eb; --ink-soft: #a2a6ac; --line: #34363a;
+    --accent: #7ea2ee; --claude: #d97757; --working: #e3a33b; --waiting: #f0705f; --finished: #5cbf85; --offline: #8a8e94;
+    color-scheme: dark;
+  }
+  * { box-sizing: border-box; scrollbar-color: var(--line) transparent; }
+  html, body { overflow-x: clip; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--font-sans); word-break: keep-all; }
+  ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
+  button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  header { height: 56px; padding: 0 24px; display: flex; align-items: center; gap: 24px;
+    border-bottom: 1px solid var(--line); background: var(--surface); }
+  h1 { margin: 0; font-size: 16px; font-weight: 650; }
+  .mark { color: var(--claude); margin-right: 2px; }
+  .counts { display: flex; gap: 16px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .counts b { color: var(--ink); font-weight: 600; }
+  .spacer { flex: 1; }
+  .used { font-variant-numeric: tabular-nums; color: var(--finished); }
+  .used.warn { color: var(--working); }
+  .used.danger { color: var(--waiting); }
+  .checked { color: var(--ink-soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .ghost { font: inherit; font-size: 13px; color: var(--ink-soft); background: none; cursor: pointer;
+    border: 1px solid var(--line); border-radius: var(--r-s); padding: 4px 10px; }
+
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 420px; height: calc(100vh - 56px); }
+  .workers { overflow-y: auto; padding: 24px; display: grid; gap: 32px; align-content: start; }
+  .group { display: grid; gap: 8px; max-width: 880px; width: 100%; margin: 0 auto; }
+  .group h2 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--ink-soft); }
+
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-m);
+    padding: 14px 16px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; }
+  .body { display: grid; gap: 10px; min-width: 0; }
+  .mascot { margin: 2px 0 0; font: 12px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--c); letter-spacing: 0; }
+  .card.waiting { border-color: color-mix(in srgb, var(--waiting) 50%, var(--line)); }
+  .head { display: grid; grid-template-columns: 22px minmax(0, 1fr) auto; gap: 2px 8px; align-items: baseline; }
+  .n { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .name { font-weight: 650; font-size: 15px; }
+  .star { color: var(--working); margin-left: 6px; font-size: 12px; }
+  .meta { grid-column: 2 / 4; display: flex; gap: 12px; color: var(--ink-soft); font-size: 13px; min-width: 0; }
+  .meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .meta span + span { flex-shrink: 0; }
+  .state { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--c); white-space: nowrap; }
+  .state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
+  @media (prefers-reduced-motion: no-preference) { .working .state::before { animation: pulse 1.6s ease-in-out infinite; } }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  .lines { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 8px; margin: 0; }
+  .lines dt { color: var(--ink-soft); font-size: 13px; line-height: 21px; }
+  .lines dd { margin: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .lines .t { color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-right: 8px; }
+  .empty { color: var(--ink-soft); }
+  .who { grid-column: 2 / 4; color: var(--ink-soft); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .foot { display: flex; align-items: flex-start; gap: 12px; }
+  details { flex: 1; min-width: 0; }
+  summary { cursor: pointer; color: var(--accent); font-size: 13px; width: max-content; border-radius: var(--r-s); }
+  .reply { white-space: pre-wrap; font-size: 13px; line-height: 1.6; max-height: 420px; overflow: auto; margin-top: 8px;
+    padding: 12px 14px; border-radius: var(--r-s); background: var(--sunk); border: 1px solid var(--line); }
+  .confirm { font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; border-radius: var(--r-s); padding: 4px 12px;
+    border: 1px solid var(--accent); color: var(--accent); background: transparent; margin-left: auto; }
+
+  @media (hover: hover) {
+    .ghost:hover { color: var(--ink); background: var(--sunk); }
+    summary:hover { text-decoration: underline; text-underline-offset: 0.2em; }
+    .confirm:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+  }
+  .ghost:active, .confirm:active { transform: translateY(1px); }
+
+  aside { border-left: 1px solid var(--line); background: var(--surface); overflow-y: auto; padding: 20px 20px 32px; }
+  aside h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink-soft); }
+  .day { margin: 18px 0 4px; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+  .ev { display: grid; grid-template-columns: 40px 14px minmax(0, 1fr); gap: 6px; padding: 7px 0; font-size: 13px; line-height: 1.5; }
+  .ev + .ev { border-top: 1px solid var(--line); }
+  .ev .t { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+  .ev .k { text-align: center; }
+  .k-done { color: var(--finished); } .k-asked { color: var(--accent); } .k-note { color: var(--ink-soft); }
+  .ev b { font-weight: 600; }
+  .ev > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+
+  @media (max-width: 960px) {
+    .layout { grid-template-columns: minmax(0, 1fr); height: auto; }
+    .workers { overflow: visible; padding: 16px; }
+    aside { border-left: 0; border-top: 1px solid var(--line); overflow: visible; }
+    header { padding: 0 16px; gap: 12px; }
+    .counts { gap: 10px; font-size: 13px; }
+    .checked { display: none; }
+    .lines, .foot { margin-left: 0; }
+    .card { grid-template-columns: minmax(0, 1fr); }
+    .mascot { display: none; }
+    .meta { flex-wrap: wrap; gap: 0 12px; }
+    .meta span + span { flex-shrink: 1; }
+    .card { min-width: 0; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1><span class="mark" aria-hidden="true">✻</span> Dispatch</h1>
+  <div class="counts" id="counts" aria-live="polite"></div>
+  <div class="spacer"></div>
+  <span class="checked" id="checked"></span>
+  <button class="ghost" id="theme" type="button">Theme</button>
+</header>
+<div class="layout">
+  <main class="workers" id="groups"></main>
+  <aside aria-label="Log">
+    <h2>Log</h2>
+    <div id="log"></div>
+  </aside>
+</div>
+<script>
+// Shows the terminal pane's own state (dispatch/board-state.json, written by board/hooks/register.tsx); asks no worker.
+const sig = r => `${(r ?? '').length}:${(r ?? '').slice(-80)}`
+const LOOK = { busy: ['Working', 'working'], menu: ['Waiting', 'waiting'], idle: ['Finished', 'finished'], error: ['Offline', 'offline'], checking: ['Checking', 'offline'] }
+// request text that is not a task: a resumed session's summary, the dispatch header
+const clean = t => /This session is being continued/.test(t ?? '') ? '' : (t ?? '').replace(/^(done|asks) · /, '').replace(/\[dispatch[^\]]*\]\s*/, '')
+// "claude-opus-5-5" -> "Opus 5.5", as the pane's shortModel
+const shortModel = id => {
+  if (!id) return ''
+  let name = ''; const nums = []
+  for (const p of id.replace(/^.*?claude-/, '').split('@')[0].split('-')) {
+    if (/^\d{8}$/.test(p)) break
+    if (/^\d+$/.test(p)) nums.push(p)
+    else if (!name) name = p[0].toUpperCase() + p.slice(1)
+    else break
+  }
+  return name ? (nums.length ? `${name} ${nums.join('.')}` : name) : id
+}
+// Claude Code's mascot as the pane draws it (register.tsx mascot): busy walks, a question blinks
+const BODY = [' ▐▛███▛█ ', '▝▜██████▀'], BLINK = [' ▐█████▛█', '▝▜██████▀']
+const LEGS = [' ▝▝   ▝▝ ', ' ▝▘   ▝▘ ', ' ▘▘   ▘▘ ', ' ▘▝   ▘▝ ']
+const mascot = (state, t) => (state === 'busy' ? [...BODY, LEGS[t % 4]] : state === 'menu' && t % 4 >= 2 ? [...BLINK, LEGS[0]] : [...BODY, LEGS[0]]).join('\n')
+let tick = 0
+const still = matchMedia('(prefers-reduced-motion: reduce)')
+setInterval(() => {
+  if (still.matches) return
+  tick = (tick + 1) % 1000
+  for (const m of document.querySelectorAll('.mascot[data-state="busy"], .mascot[data-state="menu"]')) m.textContent = mascot(m.dataset.state, tick)
+}, 250)
+const KIND = { done: 'done', asked: 'asked', note: 'note' }
+let data = null
+const openDetails = new Set()
+
+const el = (tag, attrs = {}, ...kids) => {
+  const e = document.createElement(tag)
+  for (const [k, v] of Object.entries(attrs)) k === 'class' ? (e.className = v) : k.startsWith('on') ? e.addEventListener(k.slice(2), v) : e.setAttribute(k, v)
+  for (const k of kids.flat()) if (k != null && k !== false && k !== '') e.append(k)
+  return e
+}
+
+// back: an empty signature never matches, so the reply reads Waiting again
+async function confirmRead(r, back = false) {
+  if (!back) openDetails.delete(r.name)  // confirming folds the card's Last reply
+  await fetch('/api/confirm', { method: 'POST', body: JSON.stringify({ name: r.name, sig: back ? '' : sig(r.reply) }) })
+  await load()
+}
+
+// account limits from worker.py (~/.claude/dispatch-usage); 90+ danger, 70+ warning
+function usedEl(u) {
+  const t = [u?.five != null ? `5h ${u.five}%` : '', u?.week != null ? `Week ${u.week}%` : ''].filter(Boolean).join(' · ')
+  if (!t) return null
+  const top = Math.max(u.five ?? 0, u.week ?? 0)
+  return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Claude account limit used (5-hour, weekly)' }, t)
+}
+
+function card({ name, n, state, unseen, now, task, last, reply, role, where, who, lead, usage }) {
+  const [label, cls] = LOOK[state] ?? LOOK.error
+  const lines = [
+    now && ['Now', now],
+    task && ['Task', task],
+    ['Last', last ? [el('span', { class: 't' }, last.time.slice(6)), last.text] : el('span', { class: 'empty' }, 'Nothing yet')],
+  ].filter(Boolean)
+  let det = null
+  if (reply) {
+    det = el('details', {}, el('summary', {}, 'Last reply'), el('div', { class: 'reply' }, reply))
+    if (openDetails.has(name)) det.open = true
+    det.addEventListener('toggle', () => det.open ? openDetails.add(name) : openDetails.delete(name))
+  }
+  return el('article', { class: `card ${cls}`, style: `--c: var(--${cls})` },
+    el('pre', { class: 'mascot', 'aria-hidden': 'true', 'data-state': state }, mascot(state, tick)),
+    el('div', { class: 'body' },
+    el('div', { class: 'head' },
+      el('span', { class: 'n' }, n),
+      el('span', {}, el('span', { class: 'name' }, name), lead ? el('span', { class: 'star', title: 'Lead' }, '★') : null),
+      el('span', { class: 'state' }, label),
+      el('div', { class: 'meta' }, role ? el('span', {}, role) : null, el('span', {}, where)),
+      who || usage ? el('div', { class: 'who' }, who, who && usedEl(usage) ? ' · ' : '', usedEl(usage)) : null),
+    el('dl', { class: 'lines' }, lines.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
+    det || unseen ? el('div', { class: 'foot' }, det,
+      unseen ? el('button', { class: 'confirm', type: 'button', onclick: () => confirmRead({ name, reply }) }, 'Mark read')
+      : state === 'idle' && reply ? el('button', { class: 'confirm', type: 'button', onclick: () => confirmRead({ name, reply }, true) }, 'Mark unread') : null) : null))
+}
+
+function render() {
+  const seen = data.seen ?? {}
+  const rows = data.rows ?? []
+  const info = data.info ?? {}
+  const entries = data.log ?? []
+  const workers = data.workers ?? []
+  const groups = data.groups ?? []
+  const leads = new Set(groups.map(g => g.lead))
+  const whoLine = i => [shortModel(i?.model), i?.email, i?.plan].filter(Boolean).join(', ')
+  const lastOf = (name, kind) => entries.findLast(e => e.who === name && e.kind === kind)
+
+  const cards = rows.map((r, i) => {
+    const w = workers.find(x => x.name === r.name) ?? {}
+    const unseen = r.state === 'idle' && r.name in seen && seen[r.name] !== sig(r.reply)
+    const state = unseen ? 'menu' : r.state
+    const asked = lastOf(r.name, 'asked'), done = lastOf(r.name, 'done')
+    const open = asked && (!done || entries.indexOf(asked) > entries.indexOf(done))
+    const now = r.state === 'busy' || r.state === 'menu' || r.state === 'error' ? clean(r.activity) : unseen ? 'New reply to read' : ''
+    return { name: r.name, n: i + 1, state, unseen, now, task: open ? asked.text : '', last: done, reply: r.reply, role: r.role,
+      where: [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', info[r.name]?.project ?? w.project].filter(Boolean).join(' › '),
+      who: whoLine(info[r.name]), lead: leads.has(r.name), usage: r.usage }
+  })
+  const me = data.me === 'waiting' ? 'menu' : data.me === 'busy' ? 'busy' : 'idle'
+  const self = { name: 'dispatch', n: 0, state: me, now: '', last: entries.at(-1), role: 'Master',
+    where: ['this machine', info.dispatch?.project].filter(Boolean).join(' › '), who: whoLine(info.dispatch) }
+
+  const count = k => cards.filter(c => c.state === k).length
+  document.getElementById('counts').replaceChildren(
+    el('span', {}, el('b', {}, count('busy')), ' working'), el('span', {}, el('b', {}, count('menu')), ' waiting'),
+    el('span', {}, el('b', {}, count('idle')), ' finished'))
+  const inGroup = new Set(groups.flatMap(g => g.workers))
+  const blocks = [['', [self]], ...groups.map(g => [g.name, cards.filter(c => g.workers.includes(c.name))]),
+    [groups.length ? 'Other' : '', cards.filter(c => !inGroup.has(c.name))]].filter(([, l]) => l.length)
+  document.getElementById('groups').replaceChildren(...blocks.map(([name, list]) =>
+    el('section', { class: 'group' }, name ? el('h2', {}, name) : null, list.map(card))))
+
+  let day = ''
+  const log = []
+  for (const e of [...entries].reverse().slice(0, 80)) {
+    const d = e.time.slice(0, 5), kind = KIND[e.kind] ?? 'note'
+    if (d !== day) {
+      day = d
+      const [mo, dd] = d.split('-').map(Number)
+      log.push(el('div', { class: 'day' }, new Date(new Date().getFullYear(), mo - 1, dd).toLocaleDateString('en', { weekday: 'short', month: 'short', day: 'numeric' })))
+    }
+    log.push(el('div', { class: 'ev' }, el('span', { class: 't' }, e.time.slice(6)),
+      el('span', { class: `k k-${kind}`, title: kind }, kind === 'done' ? '✓' : kind === 'asked' ? '→' : '·'),
+      el('span', {}, e.who ? el('b', {}, e.who.split('-')[0] + ' ') : null, e.from ? `(from ${e.from.split('-')[0]}) ` : null, e.text)))
+  }
+  document.getElementById('log').replaceChildren(...log)
+  document.getElementById('checked').textContent = data.at
+    ? `Updated ${new Date(data.at).toTimeString().slice(0, 5)}` : 'Waiting for the pane…'
+}
+
+// redrawing empties each scroller for a moment, which snaps it to the top: keep where the reader was
+function keepScroll(draw) {
+  const boxes = () => [document.scrollingElement, document.getElementById('groups'), document.querySelector('aside'),
+    ...[...document.querySelectorAll('.reply')].map(r => Object.assign(r, { key: r.closest('article')?.querySelector('.name')?.textContent }))]
+  const at = new Map(boxes().map(b => [b?.key ?? b, b?.scrollTop]))
+  draw()
+  for (const b of boxes()) { const y = at.get(b?.key ?? b); if (b && y) b.scrollTop = y }
+}
+
+async function load() {
+  try { data = await (await fetch('/api/state')).json(); keepScroll(render) }
+  catch { document.getElementById('checked').textContent = 'Server not reachable. Turn it on with the Web button in the pane.' }
+}
+
+const root = document.documentElement
+const saved = localStorage.getItem('dispatch-theme')
+if (saved) root.dataset.theme = saved
+document.getElementById('theme').addEventListener('click', () => {
+  const dark = root.dataset.theme ? root.dataset.theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches
+  root.dataset.theme = dark ? 'light' : 'dark'
+  localStorage.setItem('dispatch-theme', root.dataset.theme)
+})
+load(); setInterval(load, 3000)
+</script>
+</body>
+</html>

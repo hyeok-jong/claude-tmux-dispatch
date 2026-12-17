@@ -1,0 +1,12 @@
+{
+  "worker": "~/.claude/skills/tmux-dispatch/scripts/worker.py",
+  "dispatch": { "pane": "master:0.0" },
+  "workers": [
+    { "name": "web", "role": "web app", "host": "local", "pane": "web:0.0" },
+    { "name": "gpu", "role": "training", "host": "gpu-box", "pane": "train:0.0" },
+    { "name": "eval", "role": "evaluation", "host": "gpu-box", "docker": "eval-box", "pane": "eval:0.0", "project": "eval-suite" }
+  ],
+  "groups": [
+    { "name": "model", "lead": "gpu", "workers": ["gpu", "eval"] }
+  ]
+}

@@ -1,0 +1,1 @@
+{ "name": "dispatch-board", "version": "0.6.0", "description": "Live pane of dispatch workers (tmux Claude sessions over SSH): state and current activity", "types": "./types/index.d.ts" }
