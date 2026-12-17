@@ -2,27 +2,12 @@
 
 **One Main for all your Claude Code conversations.** You keep dozens of Claude Code conversations open at once — different projects, different machines, GPU servers, containers. tmux-dispatch turns one of them into your **Main**, a command center: from one screen you watch every conversation, hand out work, and answer their permission and choice questions.
 
-```mermaid
-flowchart LR
-  you([You]) <--> Main
-  Main{{"Main · the dispatch<br/>one Claude Code conversation<br/>+ live board"}}
-  subgraph laptop["Your PC"]
-    c1["web app"]
-    c2["docs site"]
-    c3["mobile app"]
-  end
-  subgraph s1["GPU server A"]
-    c4["training run"]
-    c5["data pipeline"]
-  end
-  subgraph s2["GPU server B · docker"]
-    c6["evaluation"]
-    c7["paper figures"]
-  end
-  Main <--> c1 & c2 & c3
-  Main <-- SSH --> c4 & c5
-  Main <-- "SSH + docker exec" --> c6 & c7
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.svg">
+    <img src="docs/images/main-light.svg" width="900" alt="One Main conversation in the middle controls many Claude Code conversations on your PC, a GPU server over SSH and a docker container on another server">
+  </picture>
+</p>
 
 Under the hood it is **multi-agent orchestration for Claude Code over tmux**: the Main pastes jobs into sessions already open in tmux (local, over SSH, inside docker), reads their replies from their own transcripts, relays every prompt to you, and shows them all on a live board.
 
@@ -49,17 +34,16 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 ```mermaid
 flowchart LR
   subgraph A["Server A · network 1"]
-    WA["worker A<br/>Claude Code in tmux"]
+    WA["worker<br/>Claude Code in tmux"]
   end
-  subgraph H["Your PC · the dispatch (hub)"]
-    M["dispatch"]
-  end
+  H["<b>Your PC</b><br/>the dispatch · hub"]:::hub
   subgraph B["Server B · network 2"]
-    WB["worker B<br/>Claude Code in tmux"]
+    WB["worker<br/>Claude Code in tmux"]
   end
-  M <-- "SSH: jobs and replies<br/>scp: results" --> WA
-  M <-- "SSH: jobs and replies<br/>scp: results" --> WB
+  WA <-->|"SSH: jobs · replies<br/>scp: results"| H
+  H <-->|"SSH: jobs · replies<br/>scp: results"| WB
   WA x-. "no direct connection<br/>no shared account" .-x WB
+  classDef hub fill:#d97757,stroke:#a8482a,stroke-width:3px,color:#ffffff,font-size:20px
 ```
 
 - **Local, SSH and docker workers alike.** One small Python script (`worker.py`, stdlib only) is piped over `ssh` to whatever machine runs the pane. Nothing to install on the workers.

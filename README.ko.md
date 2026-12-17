@@ -2,27 +2,12 @@
 
 **동시에 쓰는 Claude Code 대화 수십 개를 한 곳에서 조종하는 Main.** 프로젝트마다, 기계마다, GPU 서버와 컨테이너마다 Claude Code 대화를 여러 개 열어 두고 쓰고 있다면, tmux-dispatch는 그중 하나를 **Main**(지휘 본부)으로 만듭니다. 한 화면에서 모든 대화를 지켜보고, 일을 맡기고, 그 대화들의 승인·선택 질문에 답합니다.
 
-```mermaid
-flowchart LR
-  you([나]) <--> Main
-  Main{{"Main · dispatch<br/>Claude Code 대화 하나<br/>+ 실시간 현황판"}}
-  subgraph laptop["내 PC"]
-    c1["웹 앱"]
-    c2["문서 사이트"]
-    c3["모바일 앱"]
-  end
-  subgraph s1["GPU 서버 A"]
-    c4["학습"]
-    c5["데이터 파이프라인"]
-  end
-  subgraph s2["GPU 서버 B · docker"]
-    c6["평가"]
-    c7["논문 그림"]
-  end
-  Main <--> c1 & c2 & c3
-  Main <-- SSH --> c4 & c5
-  Main <-- "SSH + docker exec" --> c6 & c7
-```
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.svg">
+    <img src="docs/images/main-light.svg" width="900" alt="가운데의 Main 대화 하나가 내 PC, SSH로 닿는 GPU 서버, 다른 서버의 docker 안에 있는 Claude Code 대화 여러 개를 조종하는 그림">
+  </picture>
+</p>
 
 속은 **tmux로 Claude Code를 지휘하는 멀티 에이전트 오케스트레이션**입니다. Main이 tmux에 이미 열린 대화(내 컴퓨터, SSH 서버, docker 안)에 일을 붙여 넣고, 답은 그 대화의 기록 파일에서 읽어 오고, 질문은 모두 나에게 가져오고, 전체를 실시간 현황판에 보여 줍니다.
 
@@ -49,17 +34,16 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 ```mermaid
 flowchart LR
   subgraph A["서버 A · 네트워크 1"]
-    WA["일꾼 A<br/>tmux 안 Claude Code"]
+    WA["일꾼<br/>tmux 안 Claude Code"]
   end
-  subgraph H["내 PC · dispatch (허브)"]
-    M["dispatch"]
-  end
+  H["<b>내 PC</b><br/>dispatch · 허브"]:::hub
   subgraph B["서버 B · 네트워크 2"]
-    WB["일꾼 B<br/>tmux 안 Claude Code"]
+    WB["일꾼<br/>tmux 안 Claude Code"]
   end
-  M <-- "SSH: 일과 답<br/>scp: 결과" --> WA
-  M <-- "SSH: 일과 답<br/>scp: 결과" --> WB
+  WA <-->|"SSH: 일 · 답<br/>scp: 결과"| H
+  H <-->|"SSH: 일 · 답<br/>scp: 결과"| WB
   WA x-. "직접 연결 없음<br/>계정 공유 없음" .-x WB
+  classDef hub fill:#d97757,stroke:#a8482a,stroke-width:3px,color:#ffffff,font-size:20px
 ```
 
 - **내 컴퓨터, SSH 서버, docker 모두 같은 방식.** 표준 라이브러리만 쓰는 작은 Python 스크립트(`worker.py`)를 `ssh`로 흘려 보내 실행합니다. 일꾼 쪽에는 설치할 것이 없습니다.
