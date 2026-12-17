@@ -39,6 +39,7 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 </p>
 
 - **내 컴퓨터, SSH 서버, docker 모두 같은 방식.** 표준 라이브러리만 쓰는 작은 Python 스크립트(`worker.py`)를 `ssh`로 흘려 보내 실행합니다. 일꾼 쪽에는 설치할 것이 없습니다.
+- **일꾼마다 Claude 계정이 달라도 됩니다.** 일꾼은 평범한 Claude Code 대화라서 그 기계에 로그인된 계정으로 돌고, 사용량도 그 계정에서 나갑니다. 그래서 Main 하나가 내 노트북(한 구독), 연구실 서버(다른 구독), 그리고 허락을 받아 그 tmux 세션에 SSH로 들어갈 수 있다면 동료가 자기 계정으로 연 대화까지 지휘할 수 있습니다.
 - **고르는 것은 늘 나.** 일꾼이 승인이나 선택을 물으면 dispatch가 질문과 선택지를 그대로 보여 주고, 내가 고른 번호만 넣습니다.
 - **답은 화면이 아니라 기록 파일에서.** `worker.py`가 일꾼의 `~/.claude/projects/*.jsonl`을 따라가다 그 차례가 끝나는 순간 돌아오므로, 답이 잘리거나 줄바꿈에 깨지지 않습니다.
 - **지휘하는 쪽 토큰이 적게 듭니다.** 일꾼은 답 끝에 3줄 `Summary:`를 붙이고 dispatch는 그것만 읽습니다. 전문은 현황판에서 봅니다.
@@ -53,8 +54,11 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 | 일꾼의 질문 | 나에게 전하고 내가 고름 | 파일로 돌려받음 | 각 세션에서 직접 |
 | 답을 읽는 곳 | 일꾼의 기록 파일 | IPC 파일 | — |
 | 현황판 | 터미널 칸 + 웹 | — | TUI |
+| **일꾼마다 다른 Claude 계정** | **됨** (각자 자기 로그인·한도) | 확인 안 함 | 확인 안 함 |
 
 [Tmux-Orchestrator](https://github.com/Jedward23/Tmux-Orchestrator)도 tmux 안에서 Claude끼리 지휘하는 방식입니다.
+
+**Claude Code 내장 멀티 에이전트 기능과 비교하면** (공식 문서에 적힌 범위): [하위 에이전트](https://code.claude.com/docs/en/sub-agents)는 "한 세션 안에서" 일하고 사용량이 "메인 대화와 같은 한도"에서 나갑니다. [agent teams](https://code.claude.com/docs/en/agent-teams)는 실험 기능이고, 리더가 팀원을 띄우며 "세션 하나에 팀 하나"입니다. [세션 간 메시지](https://code.claude.com/docs/en/cross-session-messaging)는 *내* 세션끼리 잇는 기능이고, 다른 기계와는 claude.ai 로그인의 Remote Control로만, 컨테이너와 그 호스트 사이는 안 된다고 적혀 있습니다. tmux-dispatch는 tmux와 SSH만 있으면 되므로 이 기능들이 닿지 않는 대화(docker 안, Remote Control 없는 서버, 다른 계정으로 로그인한 대화)도 지휘합니다.
 
 일이 여러 기계에 흩어져 있고 대화를 내 것으로 계속 두고 싶다면 tmux-dispatch, 여러 회사 모델로 짧은 백그라운드 일꾼을 돌리려면 bassimeledath/dispatch, 세션을 손으로 오가며 관리하려면 claude-squad가 맞습니다.
 

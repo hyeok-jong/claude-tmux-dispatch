@@ -39,6 +39,7 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 </p>
 
 - **Local, SSH and docker workers alike.** One small Python script (`worker.py`, stdlib only) is piped over `ssh` to whatever machine runs the pane. Nothing to install on the workers.
+- **Workers can be on different Claude accounts.** Each worker is an ordinary Claude Code session that runs under whatever account is signed in on its machine, and its usage counts against that account. So one Main can direct your laptop on one subscription, a lab server on another, and — with their permission and SSH access to that tmux session — a colleague's session on their own account.
 - **You stay in charge.** When a worker hits a permission or choice prompt, the dispatch shows you the question and options as they are and types only the number you pick.
 - **Reads replies from transcripts, not the screen.** `worker.py` follows the worker's `~/.claude/projects/*.jsonl` and returns at the exact end of the turn, so replies are complete and never cut by line wrapping.
 - **Cheap on the master.** Workers end with a 3-line `Summary:` and the dispatch reads only that; you read full replies on the board.
@@ -53,8 +54,11 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 | Worker questions | relayed to you, you pick | sent back through files | you, in each session |
 | Replies read from | the worker's transcript | IPC files | — |
 | Live board | terminal pane + web | — | TUI |
+| **Workers signed in to different Claude accounts** | **yes** (each uses its own login and limits) | not checked | not checked |
 
 [Tmux-Orchestrator](https://github.com/Jedward23/Tmux-Orchestrator) also has Claude sessions drive each other in tmux.
+**Compared with Claude Code's built-in multi-agent features** (as their docs describe them): [subagents](https://code.claude.com/docs/en/sub-agents) "work within a single session" and "count toward the same usage limits as your main conversation"; [agent teams](https://code.claude.com/docs/en/agent-teams) are experimental, spawned by a lead, with "one team per session"; [cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) connects *your own* sessions — on other machines only through Remote Control with a claude.ai sign-in, and not between a container and its host. tmux-dispatch needs only tmux and SSH, so it also reaches sessions those features don't: in docker, on servers without Remote Control, or signed in to other accounts.
+
 Pick tmux-dispatch when your work is spread over machines and you want the sessions to stay yours. Pick bassimeledath/dispatch for short-lived background workers from several model vendors, claude-squad to juggle sessions by hand.
 
 ## Requirements
