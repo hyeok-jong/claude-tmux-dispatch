@@ -14,6 +14,41 @@ Words used here: the **dispatch** (or master) is the Claude Code conversation yo
 
 ## How it works
 
+### One job, step by step
+
+The same five steps as the picture in the README, with the commands each piece runs:
+
+```mermaid
+sequenceDiagram
+  actor U as You
+  participant M as dispatch
+  participant P as worker.py
+  participant T as tmux pane
+  participant C as worker Claude
+  participant J as transcript (.jsonl)
+  U->>M: "fix the failing tests in web"
+  M->>P: ask web:0.0 --from … --b64 …
+  P->>T: capture-pane: running Claude? a question up?
+  P->>T: paste header #id + message, Enter
+  P->>T: input box empty? (else Enter, up to 3×)
+  T->>C: a new user message
+  C->>J: user entry with #id, then the reply
+  loop every 2 s
+    P->>J: read new lines after #id
+    P->>T: capture-pane: question on screen?
+  end
+  opt a permission or choice prompt
+    P-->>M: {"state":"menu","screen":[…]}
+    M-->>U: the question and options, as they are
+    U->>M: "1"
+    M->>P: choose web:0.0 1, then wait --id
+  end
+  C->>J: turn_duration (the turn is over)
+  P-->>M: {"id","session_id","summary"}
+  M->>M: ledger line in dispatch/log.md
+  M-->>U: "web: done, commit 06fc150, 4 tests pass"
+```
+
 ### The pieces
 
 | piece | where it runs | what it does |

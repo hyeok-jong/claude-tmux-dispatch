@@ -14,6 +14,41 @@
 
 ## 동작 원리
 
+### 일 하나의 흐름, 단계별로
+
+README 그림의 다섯 단계를 각 부분이 실제로 돌리는 명령과 함께 그리면 이렇습니다.
+
+```mermaid
+sequenceDiagram
+  actor U as 나
+  participant M as dispatch
+  participant P as worker.py
+  participant T as tmux 창
+  participant C as 일꾼 Claude
+  participant J as 기록 파일 (.jsonl)
+  U->>M: "web에서 실패하는 테스트 고쳐"
+  M->>P: ask web:0.0 --from … --b64 …
+  P->>T: capture-pane: Claude가 도는가? 질문이 떠 있나?
+  P->>T: 머리말 #id + 메시지 붙여 넣고 Enter
+  P->>T: 입력 칸이 비었나? (아니면 Enter, 최대 3번)
+  T->>C: 새 사용자 메시지
+  C->>J: #id가 든 user 항목, 이어서 답
+  loop 2초마다
+    P->>J: #id 뒤의 새 줄 읽기
+    P->>T: capture-pane: 질문 화면인가?
+  end
+  opt 승인·선택 질문
+    P-->>M: {"state":"menu","screen":[…]}
+    M-->>U: 질문과 선택지를 그대로
+    U->>M: "1"
+    M->>P: choose web:0.0 1, 그다음 wait --id
+  end
+  C->>J: turn_duration (차례 끝)
+  P-->>M: {"id","session_id","summary"}
+  M->>M: dispatch/log.md에 장부 한 줄
+  M-->>U: "web: 끝, 커밋 06fc150, 테스트 4개 통과"
+```
+
 ### 구성
 
 | 부분 | 도는 곳 | 하는 일 |
