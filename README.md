@@ -1,8 +1,32 @@
 # claude-tmux-dispatch
 
-**Multi-agent orchestration for Claude Code over tmux.** One Claude Code conversation (the *dispatch*) hands work to other Claude Code sessions that are already open in tmux — on your machine, on SSH servers, inside docker — reads their replies from their own transcripts, brings every permission prompt back to you, and shows all of them on a live board.
+**One Main for all your Claude Code conversations.** You keep dozens of Claude Code conversations open at once — different projects, different machines, GPU servers, containers. tmux-dispatch turns one of them into your **Main**, a command center: from one screen you watch every conversation, hand out work, and answer their permission and choice questions.
 
-**Cross-server work through your PC as the hub:** two SSH servers that cannot reach each other — different institutions, separate firewalls, no shared network or accounts — can still work together. Your local dispatch takes server A's result and hands it to the worker on server B.
+```mermaid
+flowchart LR
+  you([You]) <--> Main
+  Main{{"Main · the dispatch<br/>one Claude Code conversation<br/>+ live board"}}
+  subgraph laptop["Your PC"]
+    c1["web app"]
+    c2["docs site"]
+    c3["mobile app"]
+  end
+  subgraph s1["GPU server A"]
+    c4["training run"]
+    c5["data pipeline"]
+  end
+  subgraph s2["GPU server B · docker"]
+    c6["evaluation"]
+    c7["paper figures"]
+  end
+  Main <--> c1 & c2 & c3
+  Main <-- SSH --> c4 & c5
+  Main <-- "SSH + docker exec" --> c6 & c7
+```
+
+Under the hood it is **multi-agent orchestration for Claude Code over tmux**: the Main pastes jobs into sessions already open in tmux (local, over SSH, inside docker), reads their replies from their own transcripts, relays every prompt to you, and shows them all on a live board.
+
+One example of what that makes possible — **cross-server work through your PC as the hub:** two SSH servers that cannot reach each other (different institutions, separate firewalls, no shared network or accounts) can still work on one goal. The Main takes server A's result and hands it to the worker on server B.
 
 [한국어 README](README.ko.md) · [Full guide](docs/guide.md) · [가이드 (한국어)](docs/guide.ko.md)
 
@@ -17,7 +41,7 @@
 
 ## Why
 
-You already keep several Claude Code sessions open: one per project, one on the GPU server, one in a container. tmux-dispatch lets one of them run the others:
+You already keep many Claude Code sessions open: one per project, one on each GPU server, one in a container. tmux-dispatch makes one of them the Main that runs the rest:
 
 - **Attaches to conversations you already have open.** Work happens in the worker's normal session, with its history, its project and its login. `tmux attach` any time to watch or take over.
 - **A bridge between servers that can't see each other.** Your PC is the only machine that needs SSH access to each server. Server A computes, the dispatch copies the result over (`scp` A → your PC → B) and tells server B's worker to compare, continue or merge. The servers never connect, share credentials or even know about each other.
