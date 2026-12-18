@@ -1,17 +1,17 @@
 # claude-tmux-dispatch
 
-**동시에 쓰는 Claude Code 대화 수십 개를 한 곳에서 조종하는 Main.** 프로젝트마다, 기계마다, GPU 서버와 컨테이너마다 Claude Code 대화를 여러 개 열어 두고 쓰고 있다면, tmux-dispatch는 그중 하나를 **Main**(지휘 본부)으로 만듭니다. 한 화면에서 모든 대화를 지켜보고, 일을 맡기고, 그 대화들의 승인·선택 질문에 답합니다.
+**동시에 쓰는 Claude Code 대화 수십 개를 한 곳에서 조종하는 Main.** 프로젝트마다, 기계마다, GPU 서버와 컨테이너마다 Claude Code 대화를 여러 개 열어 두고 쓰고 있다면, tmux-dispatch는 그중 하나를 **dispatch**(지휘 본부)으로 만듭니다. 한 화면에서 모든 대화를 지켜보고, 일을 맡기고, 그 대화들의 승인·선택 질문에 답합니다.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.svg">
-    <img src="docs/images/main-light.svg" width="900" alt="가운데의 Main 대화 하나가 내 PC, SSH로 닿는 GPU 서버, 다른 서버의 docker 안에 있는 Claude Code 대화 여러 개를 조종하는 그림">
+    <img src="docs/images/main-light.svg" width="900" alt="가운데의 dispatch 대화 하나가 내 PC, SSH로 닿는 GPU 서버, 다른 서버의 docker 안에 있는 Claude Code 대화 여러 개를 조종하는 그림">
   </picture>
 </p>
 
-속은 **tmux로 Claude Code를 지휘하는 멀티 에이전트 오케스트레이션**입니다. Main이 tmux에 이미 열린 대화(내 컴퓨터, SSH 서버, docker 안)에 일을 붙여 넣고, 답은 그 대화의 기록 파일에서 읽어 오고, 질문은 모두 나에게 가져오고, 전체를 실시간 현황판에 보여 줍니다.
+속은 **tmux로 Claude Code를 지휘하는 멀티 에이전트 오케스트레이션**입니다. dispatch가 tmux에 이미 열린 대화(내 컴퓨터, SSH 서버, docker 안)에 일을 붙여 넣고, 답은 그 대화의 기록 파일에서 읽어 오고, 질문은 모두 나에게 가져오고, 전체를 실시간 현황판에 보여 줍니다.
 
-이것으로 할 수 있는 대표적인 예 — **내 PC를 허브로 서버끼리 함께 일하기:** 서로 직접 연결되지 않는 두 SSH 서버(다른 기관, 서로 다른 방화벽 안, 네트워크·계정 공유 없음)도 한 목표를 같이 할 수 있습니다. Main이 서버 A의 결과를 받아 서버 B의 일꾼에게 넘깁니다.
+이것으로 할 수 있는 대표적인 예 — **내 PC를 허브로 서버끼리 함께 일하기:** 서로 직접 연결되지 않는 두 SSH 서버(다른 기관, 서로 다른 방화벽 안, 네트워크·계정 공유 없음)도 한 목표를 같이 할 수 있습니다. dispatch가 서버 A의 결과를 받아 서버 B의 일꾼에게 넘깁니다.
 
 [English README](README.md) · [가이드 (한국어)](docs/guide.ko.md) · [Guide (English)](docs/guide.md)
 
@@ -26,7 +26,7 @@
 
 ## 왜 만들었나
 
-Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 여러 개 열어 두고 쓰고 있다면, 그중 하나를 Main으로 삼아 나머지를 지휘하게 할 수 있습니다.
+Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 여러 개 열어 두고 쓰고 있다면, 그중 하나를 dispatch로 삼아 나머지를 지휘하게 할 수 있습니다.
 
 - **이미 열어 둔 대화에 붙습니다.** 일은 일꾼의 평소 대화 안에서, 그 대화의 기록·프로젝트·로그인 그대로 진행됩니다. 언제든 `tmux attach`로 들어가 지켜보거나 직접 끼어들 수 있습니다.
 - **서로 닿지 않는 서버 사이의 다리.** 각 서버에 SSH로 닿는 기계는 내 PC 하나면 됩니다. 서버 A가 계산하면 dispatch가 결과를 옮기고(`scp` A → 내 PC → B) 서버 B의 일꾼에게 비교·이어 하기·합치기를 시킵니다. 서버끼리는 연결도, 계정 공유도, 서로의 존재를 알 필요도 없습니다.
@@ -39,8 +39,8 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 </p>
 
 - **내 컴퓨터, SSH 서버, docker 모두 같은 방식.** 표준 라이브러리만 쓰는 작은 Python 스크립트(`worker.py`)를 `ssh`로 흘려 보내 실행합니다. 일꾼 쪽에는 설치할 것이 없습니다.
-- **일꾼마다 Claude 계정이 달라도 됩니다.** 일꾼은 평범한 Claude Code 대화라서 그 기계에 로그인된 계정으로 돌고, 사용량도 그 계정에서 나갑니다. 그래서 Main 하나가 내 노트북(한 구독), 연구실 서버(다른 구독), 그리고 허락을 받아 그 tmux 세션에 SSH로 들어갈 수 있다면 동료가 자기 계정으로 연 대화까지 지휘할 수 있습니다.
-- **일꾼 창에 직접 시킨 일도 Main이 알림으로 받습니다.** 일꾼 창에 바로 입력해 시켜도, 끝나거나 질문이 뜨면 Main에 알림이 오고 dispatch가 아니라 내가 시킨 일(`by: user`)로 표시됩니다.
+- **일꾼마다 Claude 계정이 달라도 됩니다.** 일꾼은 평범한 Claude Code 대화라서 그 기계에 로그인된 계정으로 돌고, 사용량도 그 계정에서 나갑니다. 그래서 dispatch 하나가 내 노트북(한 구독), 연구실 서버(다른 구독), 그리고 허락을 받아 그 tmux 세션에 SSH로 들어갈 수 있다면 동료가 자기 계정으로 연 대화까지 지휘할 수 있습니다.
+- **일꾼 창에 직접 시킨 일도 dispatch가 알림으로 받습니다.** 일꾼 창에 바로 입력해 시켜도, 끝나거나 질문이 뜨면 dispatch에 알림이 오고 dispatch가 아니라 내가 시킨 일(`by: user`)로 표시됩니다.
 - **고르는 것은 늘 나.** 일꾼이 승인이나 선택을 물으면 dispatch가 질문과 선택지를 그대로 보여 주고, 내가 고른 번호만 넣습니다.
 - **답은 화면이 아니라 기록 파일에서.** `worker.py`가 일꾼의 `~/.claude/projects/*.jsonl`을 따라가다 그 차례가 끝나는 순간 돌아오므로, 답이 잘리거나 줄바꿈에 깨지지 않습니다.
 - **지휘하는 쪽 토큰이 적게 듭니다.** 일꾼은 답 끝에 3줄 `Summary:`를 붙이고 dispatch는 그것만 읽습니다. 전문은 현황판에서 봅니다.
@@ -127,7 +127,7 @@ flowchart LR
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-ko-dark.svg">
-    <img src="docs/images/flow-ko-light.svg" width="900" alt="다섯 단계: Main이 일을 넣고, 일꾼이 일하고, 질문이 뜨면 Main이 나에게 전하고, 내가 고르면 Main이 입력하고, Main이 기록 파일에서 답을 읽는 그림">
+    <img src="docs/images/flow-ko-light.svg" width="900" alt="다섯 단계: dispatch가 일을 넣고, 일꾼이 일하고, 질문이 뜨면 dispatch가 나에게 전하고, 내가 고르면 dispatch가 입력하고, dispatch가 기록 파일에서 답을 읽는 그림">
   </picture>
 </p>
 

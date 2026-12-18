@@ -1,17 +1,17 @@
 # claude-tmux-dispatch
 
-**One Main for all your Claude Code conversations.** You keep dozens of Claude Code conversations open at once — different projects, different machines, GPU servers, containers. tmux-dispatch turns one of them into your **Main**, a command center: from one screen you watch every conversation, hand out work, and answer their permission and choice questions.
+**One dispatch for all your Claude Code conversations.** You keep dozens of Claude Code conversations open at once — different projects, different machines, GPU servers, containers. tmux-dispatch turns one of them into your **dispatch**, a command center: from one screen you watch every conversation, hand out work, and answer their permission and choice questions.
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/main-dark.svg">
-    <img src="docs/images/main-light.svg" width="900" alt="One Main conversation in the middle controls many Claude Code conversations on your PC, a GPU server over SSH and a docker container on another server">
+    <img src="docs/images/main-light.svg" width="900" alt="One dispatch conversation in the middle controls many Claude Code conversations on your PC, a GPU server over SSH and a docker container on another server">
   </picture>
 </p>
 
-Under the hood it is **multi-agent orchestration for Claude Code over tmux**: the Main pastes jobs into sessions already open in tmux (local, over SSH, inside docker), reads their replies from their own transcripts, relays every prompt to you, and shows them all on a live board.
+Under the hood it is **multi-agent orchestration for Claude Code over tmux**: the dispatch pastes jobs into sessions already open in tmux (local, over SSH, inside docker), reads their replies from their own transcripts, relays every prompt to you, and shows them all on a live board.
 
-One example of what that makes possible — **cross-server work through your PC as the hub:** two SSH servers that cannot reach each other (different institutions, separate firewalls, no shared network or accounts) can still work on one goal. The Main takes server A's result and hands it to the worker on server B.
+One example of what that makes possible — **cross-server work through your PC as the hub:** two SSH servers that cannot reach each other (different institutions, separate firewalls, no shared network or accounts) can still work on one goal. The dispatch takes server A's result and hands it to the worker on server B.
 
 [한국어 README](README.ko.md) · [Full guide](docs/guide.md) · [가이드 (한국어)](docs/guide.ko.md)
 
@@ -26,7 +26,7 @@ One example of what that makes possible — **cross-server work through your PC 
 
 ## Why
 
-You already keep many Claude Code sessions open: one per project, one on each GPU server, one in a container. tmux-dispatch makes one of them the Main that runs the rest:
+You already keep many Claude Code sessions open: one per project, one on each GPU server, one in a container. tmux-dispatch makes one of them the dispatch that runs the rest:
 
 - **Attaches to conversations you already have open.** Work happens in the worker's normal session, with its history, its project and its login. `tmux attach` any time to watch or take over.
 - **A bridge between servers that can't see each other.** Your PC is the only machine that needs SSH access to each server. Server A computes, the dispatch copies the result over (`scp` A → your PC → B) and tells server B's worker to compare, continue or merge. The servers never connect, share credentials or even know about each other.
@@ -39,11 +39,11 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 </p>
 
 - **Local, SSH and docker workers alike.** One small Python script (`worker.py`, stdlib only) is piped over `ssh` to whatever machine runs the pane. Nothing to install on the workers.
-- **Workers can be on different Claude accounts.** Each worker is an ordinary Claude Code session that runs under whatever account is signed in on its machine, and its usage counts against that account. So one Main can direct your laptop on one subscription, a lab server on another, and — with their permission and SSH access to that tmux session — a colleague's session on their own account.
-- **Work you give a worker yourself reaches the Main too.** Type straight into any worker's window and the Main still gets a notification when it finishes or asks a question, marked as yours (`by: user`) rather than the dispatch's.
+- **Workers can be on different Claude accounts.** Each worker is an ordinary Claude Code session that runs under whatever account is signed in on its machine, and its usage counts against that account. So one dispatch can direct your laptop on one subscription, a lab server on another, and — with their permission and SSH access to that tmux session — a colleague's session on their own account.
+- **Work you give a worker yourself reaches the dispatch too.** Type straight into any worker's window and the dispatch still gets a notification when it finishes or asks a question, marked as yours (`by: user`) rather than the dispatch's.
 - **You stay in charge.** When a worker hits a permission or choice prompt, the dispatch shows you the question and options as they are and types only the number you pick.
 - **Reads replies from transcripts, not the screen.** `worker.py` follows the worker's `~/.claude/projects/*.jsonl` and returns at the exact end of the turn, so replies are complete and never cut by line wrapping.
-- **Cheap on the master.** Workers end with a 3-line `Summary:` and the dispatch reads only that; you read full replies on the board.
+- **Cheap on the dispatch.** Workers end with a 3-line `Summary:` and the dispatch reads only that; you read full replies on the board.
 - **A live board** next to the conversation (a Claude Code mod) and in the browser: each worker's state, what it is doing now, its model, account and 5-hour/weekly limit use, plus the ledger timeline. It never calls a model.
 
 | | tmux-dispatch | [bassimeledath/dispatch](https://github.com/bassimeledath/dispatch) | [claude-squad](https://github.com/smtg-ai/claude-squad) |
@@ -124,7 +124,7 @@ flowchart LR
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/flow-dark.svg">
-    <img src="docs/images/flow-light.svg" width="900" alt="Five steps: Main pastes the job, the worker works, a question appears and Main shows it to you, you pick and Main types it, Main reads the reply from the transcript">
+    <img src="docs/images/flow-light.svg" width="900" alt="Five steps: dispatch pastes the job, the worker works, a question appears and dispatch shows it to you, you pick and dispatch types it, dispatch reads the reply from the transcript">
   </picture>
 </p>
 

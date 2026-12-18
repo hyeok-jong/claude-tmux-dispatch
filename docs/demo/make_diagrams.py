@@ -1,7 +1,7 @@
 """Draw the README pictures as SVGs, each in a light and a dark version.
 
   python3 make_diagrams.py <out dir>
-    -> main-*.svg (one Main, many conversations), hub-*.svg and flow-*.svg (+ Korean hub-ko-*, flow-ko-*)
+    -> main-*.svg (one dispatch, many conversations), hub-*.svg and flow-*.svg (+ Korean hub-ko-*, flow-ko-*)
 
 Hand-made shapes only: a terminal window with a small pixel robot stands for one Claude Code conversation.
 """
@@ -95,11 +95,11 @@ def hub_box(x, y, w, h, title, sub):
 
 
 HUB_TEXT = {
-    "en": dict(a="Server A · network 1", b="Server B · network 2", pc="Your PC", sub="the dispatch (Main) · hub",
+    "en": dict(a="Server A · network 1", b="Server B · network 2", pc="Your PC", sub="the dispatch · hub",
                wa="make-table", wb="compare", sa="finished", sb="working", fa="result.csv", fb="result.csv (copy)",
                l1="SSH: jobs · replies", l2="scp: results", no="no direct connection · no shared account",
                aria="Your PC in the middle talks to server A and server B over SSH; the two servers have no connection to each other"),
-    "ko": dict(a="서버 A · 네트워크 1", b="서버 B · 네트워크 2", pc="내 PC", sub="dispatch(Main) · 허브",
+    "ko": dict(a="서버 A · 네트워크 1", b="서버 B · 네트워크 2", pc="내 PC", sub="dispatch · 허브",
                wa="make-table", wb="compare", sa="끝남", sb="일하는 중", fa="result.csv", fb="result.csv (복사본)",
                l1="SSH: 일 · 답", l2="scp: 결과", no="직접 연결 없음 · 계정 공유 없음",
                aria="가운데 내 PC가 서버 A, 서버 B와 SSH로 주고받고, 두 서버는 서로 연결되지 않은 그림"),
@@ -134,29 +134,29 @@ def draw_hub(c, t):
 
 FLOW_TEXT = {
     "en": dict(steps=[
-        ("Main pastes the job", ["into the worker's tmux", "pane, with an #id header"], "tmux paste-buffer"),
+        ("The job goes in", ["dispatch pastes it into the", "worker's pane, with an #id"], "tmux paste-buffer"),
         ("The worker works", ["Claude Code runs", "as usual"], "state: working"),
-        ("A question appears", ["Main sees the menu", "and shows it to you"], "capture-pane"),
-        ("You pick, Main types", ["the number you chose", "goes into the pane"], "send-keys 1"),
-        ("Main reads the reply", ["from the worker's own", "transcript, after #id"], "transcript .jsonl"),
-    ], main="Main", you="You", note="Steps 3–4 repeat for every permission or choice prompt. Main checks the pane and the transcript every 2 s.",
+        ("A question appears", ["dispatch sees the menu", "and shows it to you"], "capture-pane"),
+        ("You pick", ["dispatch types your", "choice into the pane"], "send-keys 1"),
+        ("The reply comes back", ["dispatch reads it from the", "worker's transcript, after #id"], "transcript .jsonl"),
+    ], main="dispatch", you="You", note="Steps 3–4 repeat for every permission or choice prompt. dispatch checks the pane and the transcript every 2 s.",
         st=dict(working="working", waiting="waiting", finished="finished"),
-        aria="Five steps: Main pastes the job, the worker works, a question appears and Main shows it to you, you pick and Main types it, Main reads the reply from the transcript"),
+        aria="Five steps: dispatch pastes the job, the worker works, a question appears and dispatch shows it to you, you pick and dispatch types it, dispatch reads the reply from the transcript"),
     "ko": dict(steps=[
-        ("Main이 일을 넣음", ["일꾼 tmux 창에", "#id 머리말과 함께"], "tmux paste-buffer"),
+        ("dispatch가 일을 넣음", ["일꾼 tmux 창에", "#id 머리말과 함께"], "tmux paste-buffer"),
         ("일꾼이 일함", ["Claude Code가", "평소처럼 일함"], "상태: 일하는 중"),
-        ("질문이 뜸", ["Main이 선택지를 보고", "나에게 그대로 전함"], "capture-pane"),
-        ("내가 고르면 Main이 입력", ["고른 번호를", "창에 넣음"], "send-keys 1"),
-        ("Main이 답을 읽음", ["일꾼의 기록 파일에서", "#id 뒤의 답"], "기록 파일 .jsonl"),
-    ], main="Main", you="나", note="3–4단계는 승인·선택 질문이 뜰 때마다 되풀이됩니다. Main은 2초마다 화면과 기록 파일을 봅니다.",
+        ("질문이 뜸", ["dispatch가 선택지를 보고", "나에게 그대로 전함"], "capture-pane"),
+        ("내가 고름", ["dispatch가 고른 번호를", "창에 넣음"], "send-keys 1"),
+        ("dispatch가 답을 읽음", ["일꾼의 기록 파일에서", "#id 뒤의 답"], "기록 파일 .jsonl"),
+    ], main="dispatch", you="나", note="3–4단계는 승인·선택 질문이 뜰 때마다 되풀이됩니다. dispatch는 2초마다 화면과 기록 파일을 봅니다.",
         st=dict(working="일하는 중", waiting="질문 대기", finished="끝남"),
-        aria="다섯 단계: Main이 일을 넣고, 일꾼이 일하고, 질문이 뜨면 Main이 나에게 전하고, 내가 고르면 Main이 입력하고, Main이 기록 파일에서 답을 읽는 그림"),
+        aria="다섯 단계: dispatch가 일을 넣고, 일꾼이 일하고, 질문이 뜨면 dispatch가 나에게 전하고, 내가 고르면 dispatch가 입력하고, dispatch가 기록 파일에서 답을 읽는 그림"),
 }
 
 
 def icon_main(cx, cy, label):
     return [f'<rect x="{cx - 34}" y="{cy - 22}" width="68" height="44" rx="10" fill="{ACCENT}" stroke="{ACCENT_EDGE}" stroke-width="2"/>',
-            f'<text x="{cx}" y="{cy + 6}" font-size="17" font-weight="800" text-anchor="middle" fill="#ffffff" style="{FONT}">{label}</text>']
+            f'<text x="{cx}" y="{cy + 6}" font-size="13" font-weight="800" text-anchor="middle" fill="#ffffff" style="{FONT}">{label}</text>']
 
 
 def icon_robot(cx, cy, state, c):
@@ -251,7 +251,7 @@ def draw(c):
     for i, (n, st) in enumerate([("evaluation", "waiting"), ("paper-figures", "finished")]):
         s += agent(166 + i * 228, 462, n, st, c)
     s += more(622, 477, "… ×N more", c)
-    # links from Main
+    # links from the dispatch
     s += link(266, 200, 360, 200, "tmux", 313, 190, c)
     s += link(640, 200, 734, 200, "SSH", 687, 190, c)
     s += link(500, 290, 500, 420, "SSH + docker exec", 510, 362, c, anchor="start")
@@ -259,10 +259,10 @@ def draw(c):
     # you
     s += [f'<rect x="455" y="24" width="90" height="36" rx="18" fill="{c["card"]}" stroke="{c["line"]}"/>',
           f'<text x="500" y="47" font-size="14" font-weight="600" text-anchor="middle" fill="{c["ink"]}" style="{FONT}">You</text>']
-    # Main, biggest and in the middle
+    # the dispatch, biggest and in the middle
     s += [f'<rect x="360" y="110" width="280" height="180" rx="18" fill="{ACCENT}" stroke="{ACCENT_EDGE}" stroke-width="3"/>',
-          f'<text x="500" y="168" font-size="34" font-weight="800" text-anchor="middle" fill="#ffffff" style="{FONT}">Main</text>',
-          f'<text x="500" y="198" font-size="15" text-anchor="middle" fill="#ffffff" style="{FONT}">the dispatch: one Claude Code</text>',
+          f'<text x="500" y="168" font-size="34" font-weight="800" text-anchor="middle" fill="#ffffff" style="{FONT}">dispatch</text>',
+          f'<text x="500" y="198" font-size="15" text-anchor="middle" fill="#ffffff" style="{FONT}">one Claude Code</text>',
           f'<text x="500" y="218" font-size="15" text-anchor="middle" fill="#ffffff" style="{FONT}">conversation + live board</text>',
           f'<text x="500" y="256" font-size="13" text-anchor="middle" fill="#ffffff" opacity=".9" style="{FONT}">watch · hand out work · answer prompts</text>']
     # legend, bottom left and right of the docker panel
@@ -272,7 +272,7 @@ def draw(c):
     s += [f'<text x="980" y="{450 + k * 20}" font-size="12.5" text-anchor="end" fill="{c["soft"]}" style="{FONT}">{t}</text>'
           for k, t in enumerate(["one card =", "one Claude Code", "conversation"])]
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" viewBox="0 0 {W} {H}" role="img" '
-            f'aria-label="One Main conversation in the middle controls many Claude Code conversations on your PC, a GPU server over SSH, and a docker container on another server">\n'
+            f'aria-label="One dispatch conversation in the middle controls many Claude Code conversations on your PC, a GPU server over SSH, and a docker container on another server">\n'
             + "\n".join(s) + "\n</svg>\n")
 
 

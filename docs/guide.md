@@ -8,7 +8,7 @@
 4. [Board reference](#board-reference)
 5. [Troubleshooting and FAQ](#troubleshooting-and-faq)
 
-Words used here: the **dispatch** (or master) is the Claude Code conversation you talk to. A **worker** is any other Claude Code conversation running in a tmux pane, addressed as `session:window.pane` (for example `web:0.0`). A **job** is one request to one worker.
+Words used here: the **dispatch** is the Claude Code conversation you talk to. A **worker** is any other Claude Code conversation running in a tmux pane, addressed as `session:window.pane` (for example `web:0.0`). A **job** is one request to one worker.
 
 ---
 

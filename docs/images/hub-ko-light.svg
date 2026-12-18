@@ -93,7 +93,7 @@
 <text x="799" y="162" font-size="12.5" font-weight="400" text-anchor="start" fill="#1f2328" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">result.csv (복사본)</text>
 <rect x="400" y="45" width="200" height="140" rx="18" fill="#d97757" stroke="#a8482a" stroke-width="3"/>
 <text x="500.0" y="113.0" font-size="28" font-weight="800" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">내 PC</text>
-<text x="500.0" y="139.0" font-size="14" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">dispatch(Main) · 허브</text>
+<text x="500.0" y="139.0" font-size="14" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">dispatch · 허브</text>
 <line x1="250" y1="100" x2="400" y2="100" stroke="#59636e" stroke-width="2"/>
 <line x1="250" y1="130" x2="400" y2="130" stroke="#59636e" stroke-width="2" stroke-dasharray="2 4"/>
 <text x="325.0" y="90" font-size="12" font-weight="400" text-anchor="middle" fill="#59636e" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">SSH: 일 · 답</text>

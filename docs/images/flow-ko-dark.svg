@@ -1,14 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="330" viewBox="0 0 1000 330" role="img" aria-label="다섯 단계: Main이 일을 넣고, 일꾼이 일하고, 질문이 뜨면 Main이 나에게 전하고, 내가 고르면 Main이 입력하고, Main이 기록 파일에서 답을 읽는 그림">
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="330" viewBox="0 0 1000 330" role="img" aria-label="다섯 단계: dispatch가 일을 넣고, 일꾼이 일하고, 질문이 뜨면 dispatch가 나에게 전하고, 내가 고르면 dispatch가 입력하고, dispatch가 기록 파일에서 답을 읽는 그림">
 <rect x="20" y="24" width="172" height="236" rx="14" fill="#161b22" stroke="#30363d"/>
 <circle cx="42" cy="46" r="13" fill="#d97757"/>
 <text x="42" y="51" font-size="14" font-weight="800" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">1</text>
 <rect x="42.0" y="74" width="68" height="44" rx="10" fill="#d97757" stroke="#a8482a" stroke-width="2"/>
-<text x="76.0" y="102" font-size="17" font-weight="800" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">Main</text>
+<text x="76.0" y="102" font-size="13" font-weight="800" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">dispatch</text>
 <line x1="112.0" y1="96" x2="128.0" y2="96" stroke="#9198a1" stroke-width="2"/>
 <path d="M128.0 96 l-9 -5 v10 z" fill="#9198a1"/>
 <rect x="130.0" y="81" width="40" height="30" rx="6" fill="#010409"/>
 <text x="150.0" y="101" font-size="12" font-weight="700" text-anchor="middle" fill="#c9d1d9" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">#id</text>
-<text x="106.0" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">Main이 일을 넣음</text>
+<text x="106.0" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">dispatch가 일을 넣음</text>
 <text x="106.0" y="184" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">일꾼 tmux 창에</text>
 <text x="106.0" y="203" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">#id 머리말과 함께</text>
 <rect x="32" y="220" width="148" height="26" rx="7" fill="#0d1117" stroke="#30363d"/>
@@ -105,7 +105,7 @@
 <rect x="516.0" y="62" width="30" height="26" rx="8" fill="#f85149"/>
 <text x="531.0" y="81" font-size="17" font-weight="800" text-anchor="middle" fill="#ffffff" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">?</text>
 <text x="502.0" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">질문이 뜸</text>
-<text x="502.0" y="184" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">Main이 선택지를 보고</text>
+<text x="502.0" y="184" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">dispatch가 선택지를 보고</text>
 <text x="502.0" y="203" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">나에게 그대로 전함</text>
 <rect x="428" y="220" width="148" height="26" rx="7" fill="#0d1117" stroke="#30363d"/>
 <text x="502.0" y="237" font-size="11" font-weight="400" text-anchor="middle" fill="#e6edf3" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">capture-pane</text>
@@ -118,8 +118,8 @@
 <path d="M670.0 116 a18 16 0 0 1 36 0 z" fill="#9198a1"/>
 <rect x="702.0" y="70" width="26" height="22" rx="6" fill="#0d1117" stroke="#3fb950" stroke-width="2"/>
 <text x="715.0" y="86" font-size="13" font-weight="700" text-anchor="middle" fill="#3fb950" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">1</text>
-<text x="700.0" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">내가 고르면 Main이 입력</text>
-<text x="700.0" y="184" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">고른 번호를</text>
+<text x="700.0" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">내가 고름</text>
+<text x="700.0" y="184" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">dispatch가 고른 번호를</text>
 <text x="700.0" y="203" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">창에 넣음</text>
 <rect x="626" y="220" width="148" height="26" rx="7" fill="#0d1117" stroke="#30363d"/>
 <text x="700.0" y="237" font-size="11" font-weight="400" text-anchor="middle" fill="#e6edf3" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">send-keys 1</text>
@@ -133,14 +133,14 @@
 <rect x="887.0" y="90" width="22" height="3" rx="1.5" fill="#30363d"/>
 <rect x="887.0" y="98" width="14" height="3" rx="1.5" fill="#30363d"/>
 <rect x="887.0" y="106" width="22" height="3" rx="1.5" fill="#3fb950"/>
-<text x="898.0" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">Main이 답을 읽음</text>
+<text x="898.0" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="#e6edf3" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">dispatch가 답을 읽음</text>
 <text x="898.0" y="184" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">일꾼의 기록 파일에서</text>
 <text x="898.0" y="203" font-size="12.5" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">#id 뒤의 답</text>
 <rect x="824" y="220" width="148" height="26" rx="7" fill="#0d1117" stroke="#30363d"/>
 <text x="898.0" y="237" font-size="11" font-weight="400" text-anchor="middle" fill="#e6edf3" style="font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace">기록 파일 .jsonl</text>
 <path d="M700.0 260 V278 H502.0 V269" fill="none" stroke="#f85149" stroke-width="2" stroke-dasharray="5 4"/>
 <path d="M502.0 261 l-5 9 h10 z" fill="#f85149"/>
-<text x="500.0" y="316" font-size="13" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">3–4단계는 승인·선택 질문이 뜰 때마다 되풀이됩니다. Main은 2초마다 화면과 기록 파일을 봅니다.</text>
+<text x="500.0" y="316" font-size="13" font-weight="400" text-anchor="middle" fill="#9198a1" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">3–4단계는 승인·선택 질문이 뜰 때마다 되풀이됩니다. dispatch는 2초마다 화면과 기록 파일을 봅니다.</text>
 <circle cx="368" cy="46" r="5" fill="#d29922"/>
 <text x="358" y="50" font-size="11.5" font-weight="400" text-anchor="end" fill="#d29922" style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif">일하는 중</text>
 <circle cx="566" cy="46" r="5" fill="#f85149"/>
