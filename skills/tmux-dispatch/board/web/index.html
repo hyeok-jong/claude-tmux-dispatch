@@ -174,7 +174,7 @@ const el = (tag, attrs = {}, ...kids) => {
 // back: an empty signature never matches, so the reply reads Waiting again
 async function confirmRead(r, back = false) {
   if (!back) openDetails.delete(r.name)  // confirming folds the card's Last reply
-  await fetch('/api/confirm', { method: 'POST', body: JSON.stringify({ name: r.name, sig: back ? '' : sig(r.reply) }) })
+  await fetch('/api/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: r.name, sig: back ? '' : sig(r.reply) }) })
   await load()
 }
 

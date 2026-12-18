@@ -181,8 +181,11 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const cwd = e.cwd
     // loaded in every session (install.sh CLAUDE_CODE_PLUGIN_DIRS): only a dispatch master folder gets the pane
-    if (!(await $.fs.exists(`${cwd}/dispatch/board.json`))) return next(e)
-    root = cwd
+    // the ledger is <folder>/dispatch, or <folder>/docs/dispatch when the project keeps its records in docs/ (SKILL.md)
+    const base = (await $.fs.exists(`${cwd}/dispatch/board.json`)) ? cwd
+      : (await $.fs.exists(`${cwd}/docs/dispatch/board.json`)) ? `${cwd}/docs` : undefined
+    if (!base) return next(e)
+    root = base
     // a reload or a new session has no server child: the button starts off
     await update($, webOn, () => false)
     await $.command.register({ name: 'workers', description: 'Show the dispatch workers pane' })
@@ -190,7 +193,7 @@ export const register: Register = on => {
     await update($, closed, () => !opened.isPlaced)
 
     const readBoard = async (): Promise<Board> =>
-      (boardCache = JSON.parse(await $.fs.read(`${cwd}/dispatch/board.json`)) as Board)
+      (boardCache = JSON.parse(await $.fs.read(`${root}/dispatch/board.json`)) as Board)
 
     const poll = async () => {
       if (polling) return
@@ -218,11 +221,11 @@ export const register: Register = on => {
         )
         await update($, rows, () => fresh)
         // confirms made in the browser come in through the shared file
-        const file = await $.fs.read(`${cwd}/dispatch/seen.json`).then(t => JSON.parse(t) as Record<string, string>).catch(() => ({}) as Record<string, string>)
+        const file = await $.fs.read(`${root}/dispatch/seen.json`).then(t => JSON.parse(t) as Record<string, string>).catch(() => ({}) as Record<string, string>)
         // replies already there when the pane starts count as confirmed
         const merged = { ...Object.fromEntries(fresh.map(r => [r.name, sig(r.reply)])), ...(await read($, seen)), ...file }
         await update($, seen, () => merged)
-        if (JSON.stringify(merged) !== JSON.stringify(file)) await $.fs.write(`${cwd}/dispatch/seen.json`, JSON.stringify(merged))
+        if (JSON.stringify(merged) !== JSON.stringify(file)) await $.fs.write(`${root}/dispatch/seen.json`, JSON.stringify(merged))
         await snapshot($)
       } catch (err) {
         $.ui.status(`dispatch-board: ${String(err).slice(0, 80)}`)
@@ -234,7 +237,7 @@ export const register: Register = on => {
     const readLog = async () => {
       try {
         const board = await readBoard()
-        const md = await $.fs.read(`${cwd}/dispatch/log.md`)
+        const md = await $.fs.read(`${root}/dispatch/log.md`)
         const list = parseLog(md, [...board.workers.map(w => w.name), 'dispatch'])
         const old = await read($, log)
         if (old.length === list.length) return

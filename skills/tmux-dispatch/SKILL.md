@@ -22,11 +22,11 @@ Why attach to open conversations instead of spawning headless agents:
 ## Start: find the workers and list them
 
 1. **Attach to an open window, or open one.** A Claude started *inside tmux* (`tmux new -s <name>` then `claude`) can be driven. A Claude in a plain terminal cannot be reached from outside: ask the user to restart it in tmux (`claude --resume` picks the conversation back up) or open a new window.
-   - **Open a new window:** `tmux new-session -d -s <name> -x 200 -y 50 -c <folder> claude` (over SSH wrap it in `ssh host '…'` and use claude's full path). On **this machine**, say in one line where and what you open, then open it. On **another machine** ask first: it spends that machine's account. Add the window to `dispatch/workers.md` and `dispatch/board.json`, then check it after ~10 s with `status`.
+   - **Open a new window:** `tmux new-session -d -s <name> -x 200 -y 50 -c <folder> 'claude --model <model>'` (name the model in the one-line notice; over SSH wrap it in `ssh host '…'` and use claude's full path). On **this machine**, say in one line where and what you open, then open it. On **another machine** ask first: it spends that machine's account. Add the window to `dispatch/workers.md` and `dispatch/board.json`, then check it after ~10 s with `status`.
    - A new folder shows "Do you trust this folder?". That is a question too (`status` says `menu`): show the user and send only their pick. The list has no numbers, so `choose N` counts lines from the top (line 1 is "No, exit"); `choose` reads where the cursor `❯` is and moves it.
    - Tell the user the window name and how to look in: `tmux attach -t <name>`, leave with `Ctrl-b d`.
 2. **SSH: reuse connections first.** The dispatch calls `ssh` often and briefly. Without connection reuse every call is a new login: servers send login alerts and rate-limit you (`kex_exchange_identification: Connection reset`). If `ssh -G host | grep -i controlmaster` is not `auto`, offer to add `ControlMaster auto`, `ControlPath ~/.ssh/cm-%r@%h:%p`, `ControlPersist 4h` to that Host in `~/.ssh/config` (back the file up first, change it only after the user agrees). Check with `ssh -O check host` → `Master running`.
-3. **Find the panes:** `ssh host 'tmux list-panes -a -F "#{session_name}:#{window_index}.#{pane_index} #{pane_current_command} #{pane_current_path}"'`, keep the `claude` ones. **Confirm with the user** which pane is which job and list them in `dispatch/workers.md`.
+3. **Find the panes:** `ssh host 'tmux list-panes -a -F "#{session_name}:#{window_index}.#{pane_index} #{pane_current_command} #{pane_current_path}"'`, keep the `claude` ones. **Confirm with the user** which pane is which job and list them in `dispatch/workers.md`. **Ledger folder:** if the project keeps its records in a folder of their own (say `docs/`), use `docs/dispatch/`; otherwise `dispatch/` at the project's top. Every `dispatch/…` path below means this folder (the pane, `watch` and the web page look in both places). When you first create it, add `dispatch/watch.json`, `dispatch/seen.json` and `dispatch/board-state.json` (under `docs/` if that is where the ledger is) to the master folder's `.gitignore`: they change all the time and do not belong in commits.
 4. **When a conversation starts, or resumes after `/clear` or a summary, look at the workers first.** Run `worker.py status <pane>` for every worker named in the ledger's last lines and report where each one is (idle, working, stuck on a question). The ledger only tells you what was true when it was written.
 
 | name | how to reach | tmux pane | folder | account / model |
@@ -80,11 +80,14 @@ ssh -o BatchMode=yes gpu-box "docker exec -i box python3 - status dev:0.0" < $W 
 
 ### Files between workers
 
-The dispatch carries them; no shared repository is needed.
+No shared repository is needed. In this order:
 
-- **Through git (default):** worker A commits and pushes in its project; tell worker B to pull. It leaves a record.
-- **Through the dispatch machine:** for files that do not belong in git (large outputs, figures): `scp A:path /tmp/…` then `scp /tmp/… B:path`; `docker cp` for containers. A and B never need to reach each other.
-- Short things (an answer, a number, a snippet) go from A's summary into B's next message.
+1. **If the machines reach each other, move it directly.** Worker A commits and pushes in its project; tell worker B to pull (default, it leaves a record). Files that do not belong in git (large outputs, figures): A runs `scp path B:path` itself.
+2. **If they do not, the worker stops trying.** It hands the master the file list, the source path (A) and the target path (B), and stops, instead of spending time hunting for a way around.
+3. **The master carries it through its own machine:** `scp A:path /tmp/…` then `scp /tmp/… B:path` (`docker cp` for containers), then tells the receiving worker where it put it.
+4. **Personal or confidential data never moves before the user says so** (at any step).
+
+Short things (an answer, a number, a snippet) go from A's summary into B's next message.
 
 ## When no window can be opened: `claude -p` (fallback)
 
@@ -115,7 +118,7 @@ A pane next to the dispatch conversation with one card per worker: state (WORKIN
 - **Background shells:** a worker idle at its prompt with "N shell" in the footer is still WORKING. If those shells sat over 30 minutes with almost no CPU, the card says `stuck? ·` and shows as WAITING: often a wait loop that will never end.
 - **Limits:** `5h 78% · Week 25%` on the account line (70%+ warning, 90%+ danger). Every session that loads the board plugin writes its account's limits to `~/.claude/dispatch-usage` and `worker.py status` reads them, so a worker shows limits only if the plugin is loaded on its machine too.
 - **Groups:** when the user says "group these", add `groups` (`name`, `lead`, `workers`) to `board.json`. Hotkey numbers follow the order of `workers` in `board.json`; use the same numbers when you talk to the user.
-- **Loading:** `install.sh` adds the board folder to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, so every new session loads it; the pane opens only in a folder that has `dispatch/board.json`. `/clear` does not reload mod code: after changing it, restart the master with `claude --continue`. A closed pane leaves a line above the prompt (`✻ Dispatch ✳ ? ✓` and **Open pane (d)**); `/workers` opens it too.
+- **Loading:** `install.sh` adds the board folder to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, so every new session loads it; the pane opens only in a folder that has `dispatch/board.json`. `/clear` does not reload mod code: after changing it, restart the master with `claude --continue`. A closed pane leaves a line above the prompt (`✻ Dispatch ✳ ? ✓` and **Open pane (d)**); `/workers` opens it too. Tests: the pane with `claude plugin test board` (from this folder, no bun needed), the web page with `python3 -B board/web/test_server.py`.
 - **`dispatch/board.json`:** `worker` (path to worker.py), `workers` (`name`, `role`, `host` — `local` for this machine, `docker`, `pane`, optional `project`), `dispatch.pane` (the master's own pane), optional `groups`. Example: `examples/dispatch/board.json` in the repository.
 
 ## Rules

@@ -329,6 +329,8 @@ def probe(w, me):
 def watch(folder, timeout, every=20):
     """Return when any registered worker finishes a turn or puts up a question, whoever asked for it: work the user
     typed straight into a worker's window would otherwise never reach the master."""
+    if not os.path.exists(os.path.join(folder, "dispatch", "board.json")) and os.path.exists(os.path.join(folder, "docs", "dispatch", "board.json")):
+        folder = os.path.join(folder, "docs")  # the ledger may live under docs/ (SKILL.md "Ledger folder")
     cfg, sp = os.path.join(folder, "dispatch", "board.json"), os.path.join(folder, "dispatch", "watch.json")
     try:
         seen = json.load(open(sp))
@@ -336,14 +338,21 @@ def watch(folder, timeout, every=20):
         seen = {}
     me, end = os.path.abspath(__file__), time.time() + timeout
     while time.time() < end:
-        for w in json.load(open(cfg)).get("workers", []):  # read again each round: a worker taken off is not watched
+        try:
+            workers = json.load(open(cfg)).get("workers", [])  # read again each round: a worker taken off is not watched
+        except (OSError, ValueError):  # caught mid-write: try next round instead of dying silently
+            time.sleep(every)
+            continue
+        for w in workers:
             d = probe(w, me)
             if not d or "state" not in d:
                 continue
             fire, sig = fresh(seen.get(w["name"]), d)
             if sig != seen.get(w["name"]):
                 seen[w["name"]] = sig
-                json.dump(seen, open(sp, "w"), ensure_ascii=False)
+                with open(sp + ".tmp", "w") as f:
+                    json.dump(seen, f, ensure_ascii=False)
+                os.replace(sp + ".tmp", sp)
             if fire:
                 more = {"screen": d.get("screen", [])[-12:]} if d["state"] == "menu" else brief(d.get("reply", ""))
                 out({"name": w["name"], "state": d["state"], "by": d.get("by") or "user", "task": d.get("task", ""), **more})

@@ -57,7 +57,7 @@ sequenceDiagram
 | `scripts/worker.py` | **일꾼** 기계 (`ssh`, `docker exec`로 stdin에 실어 보냄) | 창과 기록 파일을 읽고, 메시지를 붙여 넣고, 키를 누름 |
 | `board/` (Claude Code mod) | 이 플러그인을 불러온 모든 Claude Code 대화 | dispatch에서는 현황판 칸. 모든 대화에서 그 계정의 한도 사용량을 `~/.claude/dispatch-usage`에 씀 |
 | `board/web/server.py` | dispatch 기계, `127.0.0.1:8787` | 브라우저 현황판 |
-| `dispatch/` | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `seen.json`·`board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것) |
+| `dispatch/`(또는 `docs/dispatch/`) | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `seen.json`·`board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것) |
 
 일꾼 기계에는 설치할 것이 없습니다. `tmux`, Python 3.8 이상, 로그인된 Claude Code만 있으면 됩니다.
 

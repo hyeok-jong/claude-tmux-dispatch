@@ -57,7 +57,7 @@ sequenceDiagram
 | `scripts/worker.py` | on the **worker's** machine (piped over `ssh`, and `docker exec`, on stdin) | reads the pane and the transcript, pastes messages, presses keys |
 | `board/` (a Claude Code mod) | in every Claude Code session that loads it | the board pane in the dispatch; in every session, writes the account's rate-limit use to `~/.claude/dispatch-usage` |
 | `board/web/server.py` | on the dispatch machine, `127.0.0.1:8787` | the board in a browser |
-| `dispatch/` | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `seen.json` and `board-state.json` (board runtime), `watch.json` (what `watch` already reported) |
+| `dispatch/` (or `docs/dispatch/`) | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `seen.json` and `board-state.json` (board runtime), `watch.json` (what `watch` already reported) |
 
 Nothing is installed on worker machines. They need `tmux`, Python 3.8+ and a logged-in Claude Code.
 
