@@ -144,6 +144,10 @@ export function parseLog(md: string, names: string[]): Entry[] {
   })
 }
 
+// Now for a dispatch request: its one-line ledger summary instead of the raw message (no model call).
+export const ledgerTask = (entries: Entry[], name: string): string | undefined =>
+  [...entries].reverse().find(e => e.who === name && e.kind === 'asked')?.text || undefined
+
 let polling = false
 let boardCache: Board | undefined
 let root = '.' // the session's folder, set at session.start
@@ -201,6 +205,7 @@ export const register: Register = on => {
       try {
         const board = await readBoard()
         const script = await $.fs.read(board.worker)
+        const ledger = await read($, log)
         const fresh = await Promise.all(
           board.workers.map(async (w): Promise<Row> => {
             const remote = `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - status ${w.pane}`
@@ -213,7 +218,7 @@ export const register: Register = on => {
               const d = withBg(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
               if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
               return { ...base, state: d.state,  // a reply ending on a question is still a finished reply: WAITING until marked read, then FINISHED
-                activity: nowLine(d), reply: d.reply ?? '', usage: d.usage }
+                activity: nowLine(d.by === 'dispatch' && ledgerTask(ledger, w.name) ? { ...d, task: ledgerTask(ledger, w.name) } : d), reply: d.reply ?? '', usage: d.usage }
             } catch (err) {
               return { ...base, state: 'error', activity: String(err).slice(0, 120) }
             }

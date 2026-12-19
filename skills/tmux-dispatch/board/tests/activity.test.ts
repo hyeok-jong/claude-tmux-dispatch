@@ -139,3 +139,11 @@ test('the usage line worker.py reads', async () => {
   expect(usageLine(l, 1_767_600_000_000)).toBe('78 1767607200 25 - 1767600000')
   expect(usageLine([], 1000)).toBe('- - - - 1')
 })
+
+import { ledgerTask } from '../hooks/register'
+test('Now uses the last ledger "asked" summary', () => {
+  const md = '- 2026-01-05 10:00 · web · asked: fix login\n- 2026-01-05 11:00 · web · done(abc): fixed\n- 2026-01-05 12:00 · web · asked: write release notes'
+  const list = parseLog(md, ['web', 'gpu'])
+  expect(ledgerTask(list, 'web')).toBe('write release notes')
+  expect(ledgerTask(list, 'gpu')).toBeUndefined()
+})
