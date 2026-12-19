@@ -66,7 +66,8 @@ ssh -o BatchMode=yes gpu-box "docker exec -i box python3 - status dev:0.0" < $W 
 - **Hand out work with `ask` as a background Bash command (`run_in_background`), by default.** Sending and waiting are one command, so the notification that the worker is done cannot be forgotten. `ask --no-wait` without a `wait` leaves the dispatch blind: the worker finishes and nobody hears about it. Do not use `--no-wait`; if you must, start `wait --id` for it in the background **in the same response**.
 - **Always watch the registered workers, but stay quiet when nothing happens — `watch`.** A worker listed in `dispatch/board.json` stays a worker until removed. Finished work, question screens and work the user typed **straight into a worker's window** must reach the dispatch right away. So whenever at least one worker is registered, keep **one** `python3 worker.py watch <dispatch folder> --timeout 86400` running as a background Bash command: start it at the beginning, after `/clear`, and again after handling each notification. Use a one-day timeout: with one hour it comes back every hour with nothing to report. Read the first JSON value:
   - `by: "user"` (the user typed it): pass on the reply summary and note it in the ledger as typed by the user; for a question screen (`state: menu`) pass on that it appeared and its choices, and **do not choose**.
-  - `by: "dispatch"` or a reply already reported through `ask`/`wait`: do not report it again; restart silently.
+  - `by: "dispatch"`: `watch` does not report replies to requests dispatch sent itself; their `ask`/`wait` does (otherwise dispatch wakes twice for one reply and re-reads its whole conversation twice). Question screens (`menu`) are still reported. If an `ask` ends without a reply, start a `wait` at once.
+  - `by: "self"` (the worker woke on its own when a background job ended): no `ask`/`wait` is waiting, so pass on the summary and note it in the ledger.
   - `{"timeout":true}`: write nothing to the user and start it again. Replies already reported are kept in `dispatch/watch.json` (keep it out of git). A worker seen for the first time only sets a baseline.
   - To stop watching a worker, remove it from `board.json` and `workers.md`. Work that finished while the dispatch was off sends no notification; check the ledger and the board at start.
 - **After `--no-wait`, wait with that id:** pass the id `ask` returned straight to `wait <pane> --id <id>`. A bare `wait` misses a reply that already ended and blocks until the next turn; an empty `--id` is refused for that reason.
@@ -89,6 +90,13 @@ No shared repository is needed. In this order:
 4. **Personal or confidential data never moves before the user says so** (at any step).
 
 Short things (an answer, a number, a snippet) go from A's summary into B's next message.
+
+## Tokens: what dispatch adds
+
+What a worker does costs the same whether you type into its pane or dispatch sends it. Almost all of what dispatch adds is **its own conversation being re-read every time it wakes** (a user message, an `ask`/`wait` notice, a `watch` notice). The header, the 3-line summary and the board cost little or nothing.
+- **Wake less:** `watch` skips replies to dispatch's own requests (above). Do not poll in short loops.
+- **Keep the conversation short:** once each step re-reads more than about a hundred thousand tokens, update the ledger and notes, commit, and suggest `/clear`.
+- **Do not pull big things in:** dispatch does not read images, PDFs or long documents itself; it opens them for the user. Worker replies come in as summaries only.
 
 ## When no window can be opened: `claude -p` (fallback)
 

@@ -218,7 +218,7 @@ export const register: Register = on => {
               const d = withBg(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
               if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
               return { ...base, state: d.state,  // a reply ending on a question is still a finished reply: WAITING until marked read, then FINISHED
-                activity: nowLine(d.by === 'dispatch' && ledgerTask(ledger, w.name) ? { ...d, task: ledgerTask(ledger, w.name) } : d), reply: d.reply ?? '', usage: d.usage }
+                activity: nowLine(d.by !== 'user' && ledgerTask(ledger, w.name) ? { ...d, task: ledgerTask(ledger, w.name) } : d), reply: d.reply ?? '', usage: d.usage }
             } catch (err) {
               return { ...base, state: 'error', activity: String(err).slice(0, 120) }
             }

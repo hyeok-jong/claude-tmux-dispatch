@@ -225,6 +225,8 @@ def doing(t):
                 if body:
                     task, step = body[0], ""
                     by = "dispatch" if any(l.startswith("[dispatch ·") for l in txt.splitlines()) else "user"
+                elif task and "<task-notification>" in txt:
+                    by = "self"  # woke on its own background job: no ask/wait is waiting for this turn, so watch reports it
             elif e.get("type") == "assistant":
                 said = "\n".join(x["text"] for x in c or [] if x.get("type") == "text")
                 if said:  # the last message that has text is the reply; one message can span several entries
@@ -309,6 +311,9 @@ def fresh(prev, d):
         sig = "idle:%d:%s" % (len(d["reply"]), d["reply"][-200:])
     else:
         return False, "" if prev is None else prev  # "" = seen with nothing to tell, so its first reply still counts
+    # a dispatch request's reply already reaches dispatch through its own ask/wait: waking it twice costs a full re-read
+    if st == "idle" and d.get("by") == "dispatch":
+        return False, sig
     return prev is not None and sig != prev, sig
 
 

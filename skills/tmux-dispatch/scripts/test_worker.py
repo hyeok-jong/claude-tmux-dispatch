@@ -91,4 +91,7 @@ assert m[0] and m[1].startswith("menu:")                         # a question: t
 assert f(m[1], {"state": "menu", "screen": ["❯ 1. Yes", "  2. No"]})[0] is False  # same question: once
 assert f(None, {"state": "idle", "reply": ""}) == (False, "")    # cleared worker: seen, nothing yet
 assert f("", idle)[0]                                            # ...so its first reply after that is news
+d = {**idle, "reply": "done for dispatch", "by": "dispatch"}
+assert f(base, d) == (False, f(base, d)[1]) and f(base, d)[1] != base  # dispatch's own request: ask/wait reports it
+assert f(base, {**d, "by": "self"})[0]                           # woke on its own background job: report it
 print("ok watch")
