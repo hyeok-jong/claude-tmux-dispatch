@@ -1,12 +1,18 @@
 export type Row = {
   name: string
   role: string
+  /** board number: board.json workers order, from 1 (dispatch's status table uses it) */
+  n?: number
   state: 'busy' | 'idle' | 'menu' | 'error' | 'checking'
   activity: string
   /** the last reply in full, from the transcript */
   reply?: string
   /** account limits from worker.py status (~/.claude/dispatch-usage): % used, reset epoch seconds */
   usage?: { five?: number; five_reset?: number; week?: number; week_reset?: number; at?: number }
+  /** the last reply's Still running line (work left running after Claude's turn); alive = its pid still runs, null = elsewhere, unchecked */
+  job?: { where: string; pid?: number; what: string; eta: string; alive: boolean | null }
+  /** Claude idle while that job runs (or runs elsewhere): badge IDLE, Now labelled Running */
+  running?: boolean
   checkedAt: number
 }
 
@@ -21,6 +27,6 @@ export type View = { open: string; density?: number } // density 2 full, 1 compa
 
 declare module 'claude-code' {
   interface PluginState {
-    'dispatch-board': { rows: Shaped<Row[]>; log: Shaped<Entry[]>; view: View; tick: number; me: string; info: Shaped<Record<string, Info>>; seen: Record<string, string>; web: boolean; closed: boolean }
+    'dispatch-board': { rows: Shaped<Row[]>; log: Shaped<Entry[]>; view: View; tick: number; me: string; info: Shaped<Record<string, Info>>; web: boolean; closed: boolean }
   }
 }

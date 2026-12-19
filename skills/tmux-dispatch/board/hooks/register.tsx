@@ -13,18 +13,6 @@ const tick = atom({ plugin: 'dispatch-board', key: 'tick' } as const, 0)
 // this session's own state: busy | waiting | idle
 const me = atom({ plugin: 'dispatch-board', key: 'me' } as const, 'idle')
 const info = atom({ plugin: 'dispatch-board', key: 'info' } as const, {}, { shape: 'info-1' })
-// reply signature the user has confirmed, per worker: a finished reply stays WAITING until it is marked read
-const seen = atom({ plugin: 'dispatch-board', key: 'seen' } as const, {})
-export const sig = (reply?: string) => `${(reply ?? '').length}:${(reply ?? '').slice(-80)}`
-/** An idle worker whose last reply the user has not confirmed (the card's Mark read button; opening is not enough). Unknown = seen (first load). */
-export const unseen = (r: { name: string; state: string; reply?: string }, opened: Record<string, string>) =>
-  r.state === 'idle' && r.name in opened && opened[r.name] !== sig(r.reply)
-/** What the card shows: an unconfirmed reply reads as waiting. */
-export const shown = <R extends { name: string; state: string; reply?: string }>(r: R, opened: Record<string, string>): R =>
-  unseen(r, opened) ? { ...r, state: 'menu' } : r
-/** Confirming a card closes its open reply and ledger; Mark unread leaves them open. */
-export const afterConfirm = (v: View, what: string, back: boolean): View => (!back && v.open === what ? { ...v, open: '' } : v)
-// dispatch/seen.json holds the confirms, shared with the browser board (web/server.py)
 const webOn = atom({ plugin: 'dispatch-board', key: 'web' } as const, false)
 const WEB_PORT = 8787
 let web: HookStream<ProcessSpawnChunk, ProcessSpawnResult> | undefined
@@ -100,23 +88,59 @@ const short = (name: string) => name.split('-')[0] ?? name
 // terminal cells a string takes: Hangul, CJK and full-width forms take two
 export const cells = (s: string) => [...s].reduce((n, c) => n + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1), 0)
 
-// Now line: the request it is on (from its transcript, no model call), plus the current step while busy.
+// Now line, no model call: while working, what it was asked; once it answers, the reply's own "Summary:" lines.
 // The screen line is only the fallback (it says "Cooked for 3m" or "auto mode", not the job).
 const lastLine = (reply?: string) => (reply ?? '').trim().split('\n').pop()?.trim() ?? ''
 export const asks = (reply?: string) => /[?？]$/.test(lastLine(reply))
+type Job = NonNullable<Row['job']>
 // Idle at the prompt with background shells still running is still working.
 // ...unless those shells sat idle with no CPU for long: likely a wait loop that never ends, so ask the user to look.
 export const withBg = <D extends { state: string; step?: string; bg?: number; stalled?: string }>(d: D): D =>
   d.state !== 'idle' || !d.bg ? d
     : d.stalled ? { ...d, state: 'menu' }
     : { ...d, state: 'busy', step: `${d.bg} running in background` }
-// Idle: "asks …" when the reply ends on a question, else "done · <request>".
-export function nowLine(d: { state: string; screen?: string[]; task?: string; step?: string; reply?: string; stalled?: string }): string {
-  if (d.stalled && d.state === 'menu') return `stuck? · ${d.stalled}${d.task ? ` · ${d.task}` : ''}`
-  if (d.state === 'menu' || !d.task) return activity(d.state, d.screen ?? [])
-  if (d.state === 'busy') return d.step ? `${d.task} — ${d.step}` : d.task
-  return asks(d.reply) ? `asks · ${lastLine(d.reply)}` : `done · ${d.task}`
+// the "Summary:" part the dispatch header asks every reply to end with, on one line
+export const replySummary = (reply?: string): string | undefined => {
+  const parts = (reply ?? '').split(/^\s*\**Summary\**\s*[:：]/m)
+  return parts.length < 2 ? undefined : parts[parts.length - 1]!.trim().replace(/\s*\n+\s*/g, ' ') || undefined
 }
+// "M3 training · 14:30", with late? once that local time has passed (within 12h, so an eta after midnight is not late)
+export const jobLine = (j: Job, now = Date.now()) => {
+  const m = (j.eta ?? '').match(/(\d\d?):(\d\d)/)
+  const t = new Date(now), past = m ? ((t.getHours() * 60 + t.getMinutes() - (+m[1]! * 60 + +m[2]!)) % 1440 + 1440) % 1440 : 0 // minutes since eta
+  const late = past > 0 && past < 720
+  return `${[j.what, j.eta].filter(Boolean).join(' · ')}${late ? ' · late?' : ''}${j.alive === null ? ' · unchecked' : ''}`
+}
+// Claude rests while its Still running job runs (or runs elsewhere, unchecked): the badge stays Claude's (BREAK), the label says
+// Running. status sends job {} when there is none: only a job with a name counts.
+export const running = (d: { state: string; job?: Job }) => d.state === 'idle' && !!d.job?.what && d.job.alive !== false
+// mine: this worker's ledger lines. Working: the open asked (a request typed by the user: its transcript line; woke on its own: the done of its last reply, or a later note such as "restarted, carries on").
+// Answered: the reply's Summary, else the question it ends on, else the ledger done.
+export function nowLine(d: { state: string; screen?: string[]; task?: string; reply?: string; stalled?: string; by?: string; job?: Job }, mine: Entry[] = []): string {
+  if (running(d)) return jobLine(d.job!)
+  if (d.stalled && d.state === 'menu') return `stuck? · ${d.stalled}${d.task ? ` · ${d.task}` : ''}`
+  if (d.state === 'menu') return activity(d.state, d.screen ?? [])
+  const asked = mine.findLast(e => e.kind === 'asked'), done = mine.findLast(e => e.kind === 'done')
+  const open = asked && (!done || mine.indexOf(asked) > mine.indexOf(done)) ? asked : undefined
+  const note = mine.findLast(e => e.kind === 'note')
+  const since = note && (!done || mine.indexOf(note) > mine.indexOf(done)) ? note : done
+  const fallback = d.task || activity(d.state, d.screen ?? [])
+  if (d.state === 'busy') return (d.by === 'user' ? d.task : open?.text ?? since?.text) || fallback
+  return replySummary(d.reply) ?? (asks(d.reply) ? `asks · ${lastLine(d.reply)}` : undefined) ?? done?.text ?? (d.task ? `done · ${d.task}` : fallback)
+}
+
+// The name before that line: what the text is, not the state badge
+// Claude's own state badge per card
+export const look = {
+  busy: { label: ' WORKING ', color: 'warning' },
+  idle: { label: ' BREAK ', color: 'success' }, // Claude's badge: WORKING or BREAK
+  menu: { label: ' Need! ', color: 'error' }, // a question screen: the user has something to answer
+  error: { label: ' OFFLINE ', color: 'inactive' },
+  checking: { label: ' CHECKING ', color: 'inactive' },
+} as const
+export const nowLabel = (state: string, jobRuns?: boolean) => (state === 'busy' ? 'Working' : jobRuns ? 'Running' : 'Done')
+// the label's own color, apart from the badge: Working orange, Running blue, Done green
+export const labelColor = (label: string) => (label === 'Working' ? 'claude' : label === 'Running' ? 'suggestion' : 'success')
 
 // The one line of a worker's screen that says what it is doing now.
 export function activity(state: string, screen: string[]): string {
@@ -136,19 +160,29 @@ export function parseLog(md: string, names: string[]): Entry[] {
     const [, day, time, rest] = m as unknown as [string, string, string, string]
     const parts = rest.split(' · ')
     const head = parts[0] ?? ''
-    const who = names.find(n => head.startsWith(n) || head.startsWith(short(n))) ?? ''
+    // the exact name first: "lab-survey" also starts with lab-xray's short name "lab"
+    const who = names.find(n => head === n) ?? names.find(n => head.startsWith(n) || head.startsWith(short(n))) ?? ''
     const body = who ? parts.slice(1).join(' · ') : rest
-    const kind = /^done/.test(body) ? 'done' : /^asked/.test(body) ? 'asked' : 'note'
-    const text = body.replace(/^(done|asked|note)(\([^)]*\))?:?\s*/, '')
+    const kind = /^done/.test(body) ? 'done' : /^asked/.test(body) ? 'asked' : /^pending/.test(body) ? 'pending' : /^decided/.test(body) ? 'decided' : 'note'
+    const text = body.replace(/^(done|asked|note|pending|decided)(\([^)]*\))?:?\s*/, '')
     const marked = body.match(/^\S+\(←\s*([\w-]+)/)?.[1]
     const from = names.find(n => marked && (n === marked || short(n) === marked)) ?? ''
     return [{ time: `${day.slice(5)} ${time}`, who, kind, text, from }]
   })
 }
 
-// Now for a dispatch request: its one-line ledger summary instead of the raw message (no model call).
-export const ledgerTask = (entries: Entry[], name: string): string | undefined =>
-  [...entries].reverse().find(e => e.who === name && e.kind === 'asked')?.text || undefined
+// dispatch's own put-off decisions: a "dispatch · pending: X" line stays open until a later "dispatch · decided: X → pick"
+// whose part before " → " is the same X. Ledger only, no model call.
+export function openDecisions(list: Entry[]): string[] {
+  const open: string[] = []
+  for (const e of list) {
+    if (e.who !== 'dispatch') continue
+    if (e.kind === 'pending') open.push(e.text.trim())
+    else if (e.kind === 'decided') { const i = open.indexOf(e.text.split(' → ')[0]!.trim()); if (i >= 0) open.splice(i, 1) }
+  }
+  return open
+}
+export const decisionLine = (open: string[]) => `${open.length} pending · ${open.join('; ')}`
 
 let polling = false
 let boardCache: Board | undefined
@@ -172,6 +206,7 @@ async function snapshot($: Store): Promise<void> {
     rows: await read($, rows),
     info: await read($, info),
     log: await read($, log),
+    decisions: openDecisions(await read($, log)),
     workers: (board?.workers ?? []).map(({ name, role, host, docker, project }) => ({ name, role, host, docker, project })),
     groups: board?.groups ?? [],
   }
@@ -209,9 +244,10 @@ export const register: Register = on => {
         const script = await $.fs.read(board.worker)
         const ledger = await read($, log)
         const fresh = await Promise.all(
-          board.workers.map(async (w): Promise<Row> => {
+          board.workers.map(async (w, i): Promise<Row> => {
             const remote = `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - status ${w.pane}`
-            const base = { name: w.name, role: w.role ?? '', checkedAt: Date.now() }
+            // n: the board number (board.json order, from 1); board-state.json carries it so dispatch's status table matches
+            const base = { name: w.name, n: i + 1, role: w.role ?? '', checkedAt: Date.now() }
             try {
               const r = await $.process.run(
                 w.host === 'local' ? ['python3', '-', 'status', w.pane] : ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.host, remote],
@@ -219,20 +255,14 @@ export const register: Register = on => {
               )
               const d = withBg(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
               if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
-              return { ...base, state: d.state,  // a reply ending on a question is still a finished reply: WAITING until marked read, then FINISHED
-                activity: nowLine(d.by !== 'user' && ledgerTask(ledger, w.name) ? { ...d, task: ledgerTask(ledger, w.name) } : d), reply: d.reply ?? '', usage: d.usage }
+              return { ...base, state: d.state, running: running(d),
+                activity: nowLine(d, ledger.filter(e => e.who === w.name)), reply: d.reply ?? '', usage: d.usage }
             } catch (err) {
               return { ...base, state: 'error', activity: String(err).slice(0, 120) }
             }
           }),
         )
         await update($, rows, () => fresh)
-        // confirms made in the browser come in through the shared file
-        const file = await $.fs.read(`${root}/dispatch/seen.json`).then(t => JSON.parse(t) as Record<string, string>).catch(() => ({}) as Record<string, string>)
-        // replies already there when the pane starts count as confirmed
-        const merged = { ...Object.fromEntries(fresh.map(r => [r.name, sig(r.reply)])), ...(await read($, seen)), ...file }
-        await update($, seen, () => merged)
-        if (JSON.stringify(merged) !== JSON.stringify(file)) await $.fs.write(`${root}/dispatch/seen.json`, JSON.stringify(merged))
         await snapshot($)
       } catch (err) {
         $.ui.status(`dispatch-board: ${String(err).slice(0, 80)}`)
@@ -325,15 +355,15 @@ export const register: Register = on => {
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (root === '.' || e.props.hasSurvey || !(await read($, closed))) return next(e)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const opened = await read($, seen)
-    const list = (await read($, rows)).map(r => shown(r, opened))
+    const list = await read($, rows)
     const n = (st: string) => list.filter(r => r.state === st).length
+    const asks = n('menu') + openDecisions(await read($, log)).length
     return (
       <Box gap={1}>
         <Text wrap="truncate-end">
           <Text color="claude" bold>✻ Dispatch </Text>
           <Text color="warning">✳ {n('busy')}</Text>
-          <Text color="error">  ? {n('menu')}</Text>
+          <Text color="error">  ? {asks}</Text>
           <Text color="success">  ✓ {n('idle')}</Text>
         </Text>
         <Button key="reopen" hotkey="d" variant="primary" label="Open the dispatch pane" onPress={() => void reopen($)}>
@@ -345,9 +375,8 @@ export const register: Register = on => {
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
-    const opened = await read($, seen)
     const raw = await read($, rows)
-    const list = raw.map(r => shown(r, opened))
+    const list = raw
     const entries = await read($, log)
     const { open, density = 2 } = await read($, view)
     const t = await read($, tick)
@@ -378,16 +407,6 @@ export const register: Register = on => {
       <Text wrap="truncate-end"><Text dimColor>⌂ {where(name)} · {shortModel(infos[name]?.model) || '…'}</Text><Used name={name} /></Text>
     )
     const toggle = (what: string) => update($, view, v => ({ ...v, open: v.open === what ? '' : what }))
-    // back: forget the confirm so the reply reads WAITING again
-    const confirm = async (what: string, back = false) => {
-      const r = raw.find(x => x.name === what)
-      if (!r) return
-      const next = { ...(await read($, seen)), [what]: back ? '' : sig(r.reply) }
-      await update($, seen, () => next)
-      // confirming closes the card's reply and ledger
-      await update($, view, v => afterConfirm(v, what, back))
-      await $.fs.write(`${root}/dispatch/seen.json`, JSON.stringify(next))
-    }
     const webIsOn = await read($, webOn)
     const toggleWeb = async () => {
       if (web) {
@@ -415,22 +434,17 @@ export const register: Register = on => {
     const resize = (d: number) => update($, view, v => ({ ...v, density: Math.min(2, Math.max(0, (v.density ?? 2) + d)) }))
     const metaRows = density >= 2 ? 2 : 1
 
-    const look = {
-      busy: { label: ' WORKING ', color: 'warning' },
-      idle: { label: ' FINISHED ', color: 'success' },
-      menu: { label: ' WAITING ', color: 'error' },
-      error: { label: ' OFFLINE ', color: 'inactive' },
-      checking: { label: ' CHECKING ', color: 'inactive' },
-    } as const
     const colorOf = (who: string) => {
       const r = list.find(x => x.name === who)
       return r ? look[r.state].color : 'inactive'
     }
-    const kindColor: Record<string, string> = { done: 'success', asked: 'suggestion', note: 'inactive' }
-    const glyph = (k: string) => (k === 'done' ? '✓' : k === 'asked' ? '→' : '·')
+    const kindColor: Record<string, string> = { done: 'success', asked: 'suggestion', note: 'inactive', pending: 'error', decided: 'success' }
+    const glyph = (k: string) => (k === 'done' || k === 'decided' ? '✓' : k === 'asked' ? '→' : k === 'pending' ? '!' : '·')
     const hms = (n: number) => new Date(n).toTimeString().slice(0, 8) // local time
     const icon = (st: string) => (st === 'busy' ? SPIN[t % SPIN.length] : st === 'menu' ? '?' : st === 'idle' ? '✓' : '×')
-    const count = (st: Row['state']) => list.filter(r => r.state === st).length
+    const decisions = openDecisions(entries)
+    // dispatch's open decisions count as questions waiting on the user
+    const count = (st: Row['state']) => list.filter(r => r.state === st).length + (st === 'menu' ? decisions.length : 0)
 
     const lastOf = (who: string, kind: string) =>
       [...entries].reverse().find(en => en.who === who && en.kind === kind)
@@ -451,8 +465,8 @@ export const register: Register = on => {
     )
 
     // dispatch: this session
-    const meState = self === 'busy' ? 'busy' : self === 'waiting' ? 'menu' : 'idle'
-    const meLook = self === 'busy' ? look.busy : self === 'waiting' ? look.menu : look.idle
+    const meState = self === 'waiting' || decisions.length ? 'menu' : self === 'busy' ? 'busy' : 'idle'
+    const meLook = look[meState]
 
     const history = open === '' ? [] : open === 'all' ? entries
       : open === 'dispatch' ? entries.filter(en => en.who === '' || en.from !== '')
@@ -478,22 +492,6 @@ export const register: Register = on => {
                 <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
                   <Text color="suggestion" bold>Last reply</Text>
                   <Text wrap="wrap">{reply}</Text>
-                </Box>
-              ) : null
-            })()}
-            {(() => {
-              const r = raw.find(x => x.name === who)
-              return r && unseen(r, opened) ? (
-                <Box paddingX={1}>
-                  <Button key="confirm" hotkey="c" variant="primary" label={`Confirm ${who} reply`} onPress={() => confirm(who)}>
-                    Mark read (c)
-                  </Button>
-                </Box>
-              ) : r && r.state === 'idle' && r.reply ? (
-                <Box paddingX={1}>
-                  <Button key="unconfirm" hotkey="u" label={`Mark ${who} reply unread`} onPress={() => confirm(who, true)}>
-                    Mark unread (u)
-                  </Button>
                 </Box>
               ) : null
             })()}
@@ -542,7 +540,7 @@ export const register: Register = on => {
         ) : (
         <Button key="card-dispatch" label="dispatch history" hotkey="0" onPress={() => toggle('dispatch')}>
           <Box width={cols - 1} borderStyle="double" borderColor={open === 'dispatch' ? 'claude' : meLook.color} paddingX={1} gap={1}>
-            <Mascot state={meState} color={self === 'idle' ? 'inactive' : self === 'busy' ? 'claude' : 'error'} />
+            <Mascot state={meState} color={meState === 'idle' ? 'inactive' : meState === 'busy' ? 'claude' : 'error'} />
             <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
               <Box justifyContent="space-between" gap={1} height={1}>
                 <Box flexShrink={1}>
@@ -558,7 +556,7 @@ export const register: Register = on => {
               <Meta name="dispatch" />
               <Text wrap="truncate-end">
                 <Text color={meLook.color}>Now   </Text>
-                <Text>{self === 'busy' ? 'relaying and writing up' : self === 'waiting' ? 'waiting for your answer' : 'waiting for your next request'}</Text>
+                <Text>{self === 'waiting' ? 'waiting for your answer' : decisions.length ? decisionLine(decisions) : self === 'busy' ? 'relaying and writing up' : 'waiting for your next request'}</Text>
               </Text>
             </Box>
           </Box>
@@ -574,7 +572,7 @@ export const register: Register = on => {
           const color = look[r.state].color
           // Now shows the whole summary, wrapped; the tree beside the card needs its row count
           // shortcut: counts cells, not word breaks, so a word-wrapped line can run one row past the tree; fine for a guide line
-          const nowText = `Now   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
+          const nowText = `${nowLabel(r.state, r.running)}   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
           const nowRows = Math.max(1, Math.ceil(cells(nowText) / Math.max(10, cols - 8 - (showMascot ? 10 : 0))))
           const height = 2 + 1 + metaRows + nowRows
           const isLast = i === list.length - 1
@@ -583,7 +581,7 @@ export const register: Register = on => {
               <Box>
                 <Text dimColor>{isLast ? ' └─' : ' ├─'}</Text>
                 <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={String(n)} onPress={() => toggle(r.name)}>
-                  <Text wrap="truncate-end">
+                  <Text wrap="wrap">
                     <Text color={color} bold>
                       {icon(r.state)}{' '}
                     </Text>
@@ -619,7 +617,7 @@ export const register: Register = on => {
                     </Box>
                     <Meta name={r.name} />
                     <Text wrap="wrap">
-                      <Text color={color}>Now   </Text>
+                      <Text color={labelColor(nowLabel(r.state, r.running))}>{nowLabel(r.state, r.running)}   </Text>
                       {pending?.from ? <Arrow en={pending} /> : <Text />}
                       <Text>{r.activity || '-'}</Text>
                     </Text>

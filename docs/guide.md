@@ -57,9 +57,9 @@ sequenceDiagram
 | `scripts/worker.py` | on the **worker's** machine (piped over `ssh`, and `docker exec`, on stdin) | reads the pane and the transcript, pastes messages, presses keys |
 | `board/` (a Claude Code mod) | in every Claude Code session that loads it | the board pane in the dispatch; in every session, writes the account's rate-limit use to `~/.claude/dispatch-usage` |
 | `board/web/server.py` | on the dispatch machine, `127.0.0.1:8787` | the board in a browser |
-| `dispatch/` (or `docs/dispatch/`) | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `seen.json` and `board-state.json` (board runtime), `watch.json` (what `watch` already reported) |
+| `dispatch/` (or `docs/dispatch/`) | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `board-state.json` (board runtime), `watch.json` (what `watch` already reported) |
 
-Nothing is installed on worker machines. They need `tmux`, Python 3.8+ and a logged-in Claude Code.
+Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.sh` run once (`--no-board` is enough). It adds `scripts/state_hook.py` to the hooks in `~/.claude/settings.json`: the worker's own Claude writes working, question (with the question itself) or idle to `~/.claude/dispatch-state/<pane>.json`, and `worker.py` reads that instead of guessing from the screen. In docker, run it inside the container. A pane without the hook falls back to the screen.
 
 ### Sending a message (`ask`)
 
@@ -150,6 +150,7 @@ git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-disp
 
 ```
 skill:  /home/you/.claude/skills/tmux-dispatch -> /home/you/.claude-tmux-dispatch/skills/tmux-dispatch
+hook:   state hook added to /home/you/.claude/settings.json for 6 events (backup next to it)
 board:  added to CLAUDE_CODE_PLUGIN_DIRS in /home/you/.claude/settings.json (backup next to it)
 done. Open a new Claude Code session inside tmux and say: "dispatch this to the worker in pane web:0.0"
 ```
@@ -275,7 +276,7 @@ What happens, as in the demo:
 1. The dispatch checks both panes with `status`, says in one line what it sends where, and runs two `ask` commands in the background.
 2. The web worker wants to run the tests and its permission prompt comes up (it runs in the default permission mode). `ask` returns `state: menu`; the dispatch shows you the question:
 
-![The dispatch relays the worker's question and the board shows both workers WAITING](images/master-relays-question.png)
+![The dispatch relays the worker's question and the board shows both workers Need!](images/master-relays-question.png)
 
 3. You answer `1`. The dispatch runs `choose web:0.0 1`, then `wait web:0.0 --id 701909d3`. Each further prompt (the edit, the commit) comes back the same way.
 4. The trainer started `train.py` in the background and said it would check back. That turn is over, so the dispatch starts `wait train:0.0` (no id) to catch the turn the trainer writes when the run ends. If the run ends before that wait starts, the wait misses it; `status` then has the reply:
@@ -288,7 +289,7 @@ What happens, as in the demo:
 
 ### 7. Read full replies on the board
 
-Cards with a new reply stay **WAITING** until you mark them read. Open a card (its number key, or click), read **Last reply**, press **Mark read** (`c`). Press **Web ○** (`w`) for the browser view:
+Open a card (its number key, or click) to read its **Last reply** and ledger. Press **Web ○** (`w`) for the browser view:
 
 ![Web board](images/web-board.png)
 
@@ -460,20 +461,22 @@ Grouped cards sit together under the group name; the lead gets a ★. Hotkey num
 
 ### Card states
 
-| label | meaning |
+The badge shows Claude's own state, as the worker's state hook reports it:
+
+| badge | meaning |
 |---|---|
 | **WORKING** (spinner) | busy, or idle with background shells still running |
-| **WAITING** `?` | a question is on screen, a new reply you have not marked read, or `stuck?` background shells |
-| **FINISHED** ✓ | idle, reply read |
+| **Need!** `?` | a question is up (the user has something to answer), or `stuck?` background shells |
+| **BREAK** ✓ | Claude is resting |
 | **OFFLINE** | `worker.py` could not reach the pane (SSH down, pane gone, not Claude) |
 
 ### Keys (when the pane has focus)
 
-`0`–`9` open a card's reply and ledger · `c` mark read · `u` mark unread · `a` all history · `x` close · `w` web board on/off · `-` / `=` density · `d` reopen the pane from the line above the prompt · `/workers` reopens it too.
+`0`–`9` open a card's reply and ledger · `a` all history · `x` close · `w` web board on/off · `-` / `=` density · `d` reopen the pane from the line above the prompt · `/workers` reopens it too.
 
 ### Files it writes
 
-`dispatch/seen.json` (which replies you marked read, shared with the web board) and `dispatch/board-state.json` (what the web board shows) and `dispatch/watch.json` (what `worker.py watch` already reported) in the dispatch folder; `~/.claude/dispatch-usage` in every home where the plugin runs. Keep the first three out of git.
+`dispatch/board-state.json` (what the web board shows) and `dispatch/watch.json` (what `worker.py watch` already reported) in the dispatch folder; `~/.claude/dispatch-usage` in every home where the plugin runs; `~/.claude/dispatch-state/<pane>.json` (the state hook) on every worker machine. Keep the first two out of git.
 
 ---
 
@@ -500,7 +503,7 @@ That is Claude Code's prompt suggestion, not a message. `worker.py` ignores dim 
 **`{"error": "a question is waiting on screen; answer it with choose first"}`**
 By design. Answer with `choose` (the dispatch asks you first), then `wait` with the same id.
 
-**A worker shows WAITING with `stuck? · 1 background shell(s) 369m with no CPU`**
+**A worker shows Need! with `stuck? · 1 background shell(s) 369m with no CPU`**
 A background command has done nothing for over 30 minutes; often a polling loop whose condition never comes true (for example `pgrep -f` matching itself). Ask the worker what it is waiting for, or stop it with `esc`.
 
 **The board does not appear**

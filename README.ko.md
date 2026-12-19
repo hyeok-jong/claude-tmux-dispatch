@@ -67,6 +67,7 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 
 - dispatch 기계와 각 일꾼 기계에 [Claude Code](https://code.claude.com), 그 기계에서 로그인돼 있을 것.
 - 일꾼이 도는 곳마다 `tmux`, Python 3.8 이상 (macOS·Linux). 일꾼은 **tmux 안에서** 켜야 합니다.
+- 일꾼 기계마다 `install.sh`도 한 번 돌립니다(`--no-board`면 충분). 그 Claude가 일하는 중인지·묻는 중인지·쉬는지 dispatch에 알려 주는 상태 훅이 들어갑니다. 없으면 dispatch는 화면을 보고 짐작합니다.
 - 원격 일꾼: dispatch 기계에서 쓸 SSH 키, 가능하면 연결 재사용(`ControlMaster`, 가이드 참고).
 - 현황판은 mod를 지원하는 Claude Code가 필요합니다(`claude plugin test`가 되는 판). 없어도 나머지는 다 됩니다.
 
@@ -76,7 +77,7 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-dispatch && ~/.claude-tmux-dispatch/install.sh
 ```
 
-스킬을 `~/.claude/skills/tmux-dispatch`에 연결하고, 현황판을 `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`에 넣습니다(먼저 사본을 남김). 스킬만 설치하려면 `--no-board`. 설정을 건드리지 않고 현황판만 써 보려면 `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
+스킬을 `~/.claude/skills/tmux-dispatch`에 연결하고, 상태 훅(`scripts/state_hook.py`)을 `~/.claude/settings.json` 훅에 넣고, 현황판을 `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`에 넣습니다(먼저 사본을 남김). 현황판을 빼려면 `--no-board`(스킬과 훅만). 설정을 건드리지 않고 현황판만 써 보려면 `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
 
 ## 빠르게 시작
 
@@ -148,7 +149,7 @@ flowchart LR
 ## 저장소 구성
 
 ```
-install.sh                         스킬 연결, 현황판 불러오기
+install.sh                         스킬 연결, 상태 훅 넣기, 현황판 불러오기
 skills/tmux-dispatch/
   SKILL.md                         dispatch Claude가 따르는 규칙
   references/targets.md            내 컴퓨터·SSH·docker 일꾼에 닿는 법과 함정

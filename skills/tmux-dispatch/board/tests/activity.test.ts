@@ -51,11 +51,19 @@ test('a status line is not what the worker is doing', async () => {
   expect(activity('idle', ['● full  $0.00  0s', '❯'])).toBe('idle')
 })
 
-import { nowLine } from '../hooks/register'
+import { nowLine, nowLabel } from '../hooks/register'
 
-test('Now shows the request, plus the step while busy, and the question on a menu', async () => {
-  expect(nowLine({ state: 'idle', screen: ['✻ Cooked for 3m'], task: 'fix the post', step: 'Bash: deploy' })).toBe('done · fix the post')
-  expect(nowLine({ state: 'busy', screen: [], task: 'fix the post', step: 'Bash: deploy' })).toBe('fix the post — Bash: deploy')
+test('Now: working shows what was asked, answered shows the reply Summary, a menu shows its question', async () => {
+  const mine = parseLog('- 2026-01-05 10:00 · web · asked: make the table\n- 2026-01-05 11:00 · web · done(abc): table done\n- 2026-01-05 12:00 · web · asked(← gpu): report outline', ['web', 'gpu'])
+  expect(nowLine({ state: 'busy', task: '[dispatch header] report…' }, mine)).toBe('report outline')
+  expect(nowLine({ state: 'busy', task: 'fix the post', by: 'user' }, mine)).toBe('fix the post')
+  expect(nowLine({ state: 'busy', task: 'old request', by: 'self' }, mine.slice(0, 2))).toBe('table done')   // woke on its own: its last done
+  expect(nowLine({ state: 'idle', task: 'x', reply: 'Long reply.\n\nSummary:\nMade the table.\nCommit abc.' }, mine)).toBe('Made the table. Commit abc.')
+  expect(nowLine({ state: 'idle', task: 'x', reply: 'No summary.' }, mine.slice(0, 2))).toBe('table done')
+  expect(nowLine({ state: 'idle', task: 'fix the post', reply: 'Done.' })).toBe('done · fix the post')
+  const restarted = parseLog('- 2026-01-05 11:00 · web · done(abc): saved, Claude exited\n- 2026-01-05 12:00 · web · note: restarted, carries on', ['web'])
+  expect(nowLine({ state: 'busy', task: 'old', by: 'self' }, restarted)).toBe('restarted, carries on')   // a note after the last done wins
+  expect([nowLabel('busy'), nowLabel('menu'), nowLabel('idle')]).toEqual(['Working', 'Done', 'Done'])
   expect(nowLine({ state: 'menu', screen: ['Do you want to run this?'], task: 'x' })).toBe('Do you want to run this?')
   expect(nowLine({ state: 'idle', screen: ['✻ Sautéed for 28s · done 1:37 AM'] })).toBe('✻ Sautéed for 28s · done 1:37 AM')
 })
@@ -75,22 +83,12 @@ test('groups keep board numbers, members gather at the first one, the lead only 
   expect(arrange(list).map(o => o.n)).toEqual([1, 2, 3, 4])
 })
 
-import { shown, sig } from '../hooks/register'
-
-test('a finished reply stays waiting until its card is opened', async () => {
-  const r = { name: 'web', state: 'idle', reply: 'done' }
-  expect(shown(r, {}).state).toBe('idle') // not tracked yet: the pane just started
-  expect(shown(r, { web: sig('older') }).state).toBe('menu')
-  expect(shown(r, { web: sig('done') }).state).toBe('idle')
-  expect(shown({ ...r, state: 'busy' }, { web: sig('older') }).state).toBe('busy')
-})
-
 import { withBg } from '../hooks/register'
 
 test('idle at the prompt with a background shell still running reads as working', async () => {
   const d = withBg({ state: 'idle', task: 'run exp A', step: 'Bash: old', bg: 1 })
   expect(d.state).toBe('busy')
-  expect(nowLine(d)).toBe('run exp A — 1 running in background')
+  expect(nowLine(d)).toBe('run exp A')   // the request only, no step
   expect(withBg({ state: 'idle', bg: 0 }).state).toBe('idle')
   expect(withBg({ state: 'menu', bg: 2 }).state).toBe('menu')
 })
@@ -100,17 +98,6 @@ test('background shells idle with no CPU for long read as waiting on the user', 
   expect(d.state).toBe('menu')
   expect(nowLine(d)).toBe('stuck? · 1 background shell(s) 369m with no CPU · run exp A')
   expect(withBg({ state: 'idle', bg: 1, stalled: '' }).state).toBe('busy')
-})
-
-import { unseen } from '../hooks/register'
-
-test('a reply stays unconfirmed until Mark read stores its signature', async () => {
-  const r = { name: 'web', state: 'idle', reply: 'done' }
-  expect(unseen(r, { web: sig('older') })).toBe(true)
-  expect(unseen(r, { web: sig('done') })).toBe(false)
-  expect(unseen(r, {})).toBe(false)
-  expect(unseen({ ...r, state: 'busy' }, { web: sig('older') })).toBe(false)
-  expect(unseen(r, { web: '' })).toBe(true) // Mark unread stores '' and the reply reads WAITING again
 })
 
 import { usageColor, usageText } from '../hooks/register'
@@ -124,14 +111,6 @@ test('shows a worker\'s account limits', async () => {
   expect(usageColor({ five: 10, week: 92 })).toBe('error')
 })
 
-import { afterConfirm } from '../hooks/register'
-
-test('Mark read closes the confirmed card\'s reply and ledger', async () => {
-  expect(afterConfirm({ open: 'web', density: 1 }, 'web', false)).toEqual({ open: '', density: 1 })
-  expect(afterConfirm({ open: 'web' }, 'web', true)).toEqual({ open: 'web' })   // Mark unread keeps it open
-  expect(afterConfirm({ open: 'all' }, 'web', false)).toEqual({ open: 'all' })    // another view stays
-})
-
 import { usageLine } from '../hooks/register'
 
 test('the usage line worker.py reads', async () => {
@@ -140,15 +119,52 @@ test('the usage line worker.py reads', async () => {
   expect(usageLine([], 1000)).toBe('- - - - 1')
 })
 
-import { ledgerTask } from '../hooks/register'
-test('Now uses the last ledger "asked" summary', () => {
-  const md = '- 2026-01-05 10:00 · web · asked: fix login\n- 2026-01-05 11:00 · web · done(abc): fixed\n- 2026-01-05 12:00 · web · asked: write release notes'
-  const list = parseLog(md, ['web', 'gpu'])
-  expect(ledgerTask(list, 'web')).toBe('write release notes')
-  expect(ledgerTask(list, 'gpu')).toBeUndefined()
-})
-
 import { cells } from '../hooks/register'
+test('a ledger line goes to the worker with that exact name before one sharing its short name', () => {
+  expect(parseLog('- 2026-01-05 03:11 · lab-survey · note: carries on', ['lab-xray', 'lab-survey'])[0]?.who).toBe('lab-survey')
+})
 test('cells counts Hangul as two terminal columns', () => {
   expect(cells('Now 학습')).toBe(8)
+})
+
+import { jobLine, running } from '../hooks/register'
+test('Claude idle with a live Still running job: badge stays BREAK, the label says Running, late? once its eta passed', async () => {
+  const job = { where: 'pid=42', pid: 42, what: 'M3 training', eta: '14:30', alive: true }
+  const d = withBg({ state: 'idle', task: 'train M3', reply: 'Started.\n\nSummary:\nTraining started.', bg: 0, job })
+  expect([d.state, running(d), nowLabel(d.state, running(d))]).toEqual(['idle', true, 'Running'])
+  const at = (hm: string) => new Date(2026, 0, 5, +hm.slice(0, 2), +hm.slice(3)).getTime()  // local time
+  expect(jobLine(job, at('13:00'))).toBe('M3 training · 14:30')
+  expect(jobLine(job, at('15:00'))).toBe('M3 training · 14:30 · late?')
+  expect(nowLine(d).startsWith('M3 training · 14:30')).toBe(true)
+  expect(nowLabel('busy', true)).toBe('Working')                         // Claude working wins
+  const ended = { state: 'idle', task: 'train M3', reply: 'Started.\n\nSummary:\nTraining started.', job: { ...job, alive: false } }
+  expect([running(ended), nowLabel(ended.state, running(ended)), nowLine(ended)]).toEqual([false, 'Done', 'Training started.'])
+  // status sends job {} without a Still running line (cards went OFFLINE on j.eta)
+  const none = { state: 'idle', reply: 'Summary:\nDone.', job: {} as never }
+  expect([running(none), nowLine(none)]).toEqual([false, 'Done.'])
+  expect(jobLine({ where: 'pid=7', what: 'python train.py', eta: undefined as never, alive: true })).toBe('python train.py')
+  const far = { state: 'idle', job: { where: 'gpu-box:pid=4242', what: 'rsync results back', eta: '06:10', alive: null } }
+  expect([running(far), jobLine(far.job, at('05:00'))]).toEqual([true, 'rsync results back · 06:10 · unchecked'])
+})
+import { look, labelColor } from '../hooks/register'
+test('the Now label has its own color: Working orange, Running blue, Done green', () => {
+  expect(['Working', 'Running', 'Done'].map(labelColor)).toEqual(['claude', 'suggestion', 'success'])
+})
+test("Claude's badge reads WORKING or BREAK, a question screen Need!", () => {
+  expect([look.busy.label, look.idle.label, look.menu.label]).toEqual([' WORKING ', ' BREAK ', ' Need! '])
+})
+
+import { openDecisions, decisionLine } from '../hooks/register'
+test("dispatch's pending lines stay open until a decided line names the same thing", () => {
+  const md = [
+    '- 2026-01-05 05:00 · dispatch · pending: when to release',
+    '- 2026-01-05 05:01 · dispatch · pending: survey model',
+    '- 2026-01-05 05:02 · web · note: pending: not dispatch',
+    '- 2026-01-05 05:03 · dispatch · decided: when to release → tomorrow',
+  ].join('\n')
+  const list = parseLog(md, ['web', 'dispatch'])
+  expect(list.map(e => e.kind)).toEqual(['pending', 'pending', 'note', 'decided'])
+  expect(openDecisions(list)).toEqual(['survey model'])
+  expect(decisionLine(openDecisions(list))).toBe('1 pending · survey model')
+  expect(openDecisions(list.slice(0, 2))).toEqual(['when to release', 'survey model'])
 })

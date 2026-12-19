@@ -2,20 +2,14 @@
 
   python3 server.py <master folder> [--port 8787]
 
-Asks no worker. The pane writes what it holds to <folder>/dispatch/board-state.json; this serves that file with
-seen.json. POST /api/confirm {name, sig} marks a reply as read in seen.json, which the pane reads too.
+Asks no worker. The pane writes what it holds to <folder>/dispatch/board-state.json; this serves that file.
 Stdlib only. The pane's Web button starts and stops it.
 """
-import argparse, json, os, threading
+import argparse, json, os
 from urllib.parse import urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LOCK = threading.Lock()  # read-modify-write of seen.json; requests run in threads
-
-
-def seen_path(folder):
-    return os.path.join(folder, "dispatch", "seen.json")
 
 
 def read_json(path):
@@ -25,10 +19,6 @@ def read_json(path):
     except Exception:
         return {}
     return d if isinstance(d, dict) else {}
-
-
-def read_seen(folder):
-    return read_json(seen_path(folder))
 
 
 def handler(folder):
@@ -57,29 +47,8 @@ def handler(folder):
                 return self.send(200, open(os.path.join(HERE, "index.html"), "rb").read(), "text/html")
             if path == "/api/state":
                 body = read_json(os.path.join(folder, "dispatch", "board-state.json"))
-                return self.send(200, json.dumps({**body, "seen": read_seen(folder)}, ensure_ascii=False))
+                return self.send(200, json.dumps(body, ensure_ascii=False))
             self.send(404, "{}")
-
-        def do_POST(self):
-            if not self.local():
-                return
-            if urlsplit(self.path).path != "/api/confirm":
-                return self.send(404, "{}")
-            if not (self.headers.get("Content-Type") or "").startswith("application/json"):  # other sites can send text/plain
-                return self.send(415, '{"error":"application/json"}')
-            try:
-                d = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)) or 0))
-                name, sig = str(d["name"]), str(d["sig"])
-            except Exception:
-                return self.send(400, '{"error":"name and sig"}')
-            with LOCK:
-                seen = read_seen(folder)
-                seen[name] = sig
-                tmp = f"{seen_path(folder)}.{os.getpid()}.{threading.get_ident()}.tmp"
-                with open(tmp, "w") as f:
-                    json.dump(seen, f, ensure_ascii=False)
-                os.replace(tmp, seen_path(folder))
-            self.send(200, json.dumps(seen, ensure_ascii=False))
 
         def log_message(self, *a):
             pass

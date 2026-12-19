@@ -73,6 +73,10 @@ for box, want in [("❯ Press up to edit queued messages", False), ("❯ ", Fals
     ns = {"re": re, "tm": lambda *a, box=box: "\n".join(["  ⎿  Queued · ctrl+x ctrl+s to send now", rule, box, rule, "  ⏵⏵ auto mode on"])}
     exec(psrc, ns)
     assert ns["pending_input"]("p") is want, (box, want)
+titled = "─" * 30 + " [dispatch · laptop · demo-master · 2026-01-05 02:35 UTC+0000 · #8ed43717] ( (Branch 2) ─"
+ns = {"re": re, "tm": lambda *a: "\n".join(["✻ Bloviating… (4m 57s)", rule, "cost", "$5.60", "last $0.39", "", titled, "❯ ", rule, "  ⏵⏵ auto mode on"])}
+exec(psrc, ns)
+assert ns["pending_input"]("p") is False                         # a titled rule above the box is a rule (real screen)
 print("ok pending")
 
 # watch: what counts as news for the master
@@ -95,3 +99,108 @@ d = {**idle, "reply": "done for dispatch", "by": "dispatch"}
 assert f(base, d) == (False, f(base, d)[1]) and f(base, d)[1] != base  # dispatch's own request: ask/wait reports it
 assert f(base, {**d, "by": "self"})[0]                           # woke on its own background job: report it
 print("ok watch")
+
+# Still running: a job left running outside Claude (nohup training)
+jn = {"re": re, "os": os}
+exec(src[src.index("JOB = "):src.index("def out(")], jn)
+live = jn["job"]("Training started.\n`Still running: pid=%d · M3 training · 14:30`\n\nSummary:\nTraining started." % os.getpid())
+assert live == {"where": "pid=%d" % os.getpid(), "pid": os.getpid(), "what": "M3 training", "eta": "14:30", "alive": True}, live
+assert jn["job"]("Still running: pid=999999999 · eval · 09:00")["alive"] is False
+assert jn["job"]("no line") == {}
+run = {**idle, "by": "dispatch", "job": live}
+assert f(base, run) == (False, "job:pid=%d" % os.getpid())       # job still running: nothing to tell, remember it
+gone = {**run, "job": {**live, "alive": False}}
+fired = f(base, gone)
+assert fired[0] and f(fired[1], gone) == (False, fired[1])       # job ended: tell the master once, even for a dispatch request
+two = jn["job"]("Still running: pid=999999999 · old job · 01:00\nStill running: gpu-box:pid=4242 · rsync results back · 06:10")
+assert two == {"where": "gpu-box:pid=4242", "what": "rsync results back", "eta": "06:10", "alive": None}, two  # last line wins; elsewhere: unchecked
+assert jn["job"]("Still running: ~/logs/dl.log · data download · 07:00")["alive"] is None                 # a log path: unchecked
+far = {**run, "job": two}
+assert f(base, far) == (False, "job:gpu-box:pid=4242")              # unchecked job: still working, nothing to tell
+r = f(None, {**idle, "by": "dispatch", "job": {"where": "pid=7", "alive": True, "auto": True}})[1]
+assert f(r, {**idle, "by": "dispatch", "job": {}})[0]                # an auto-found job vanished: tell the master once
+assert not f(f(r, {**idle, "by": "dispatch", "job": {}})[1], {**idle, "by": "dispatch", "job": {}})[0]
+print("ok job")
+
+# detached: a process left running from the conversation carries its CLAUDE_CODE_SESSION_ID
+import subprocess, sys, time as _t
+dn = {"re": re, "os": os, "subprocess": subprocess}
+exec(src[src.index("def secs("):src.index("def stalled(")] + src[src.index("def detached("):src.index("def jobs(")], dn)
+sid = "test-" + os.urandom(4).hex()
+nap = [sys.executable, "-c", "import time; time.sleep(60)", sid]   # python, not /bin/sleep: a Mac hides a system binary's env
+subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *nap], env={**os.environ, "CLAUDE_CODE_SESSION_ID": sid})
+_t.sleep(1)
+got = dn["detached"](sid, os.getpid(), dn["ps_rows"]())
+assert len(got) == 1 and sid in got[0][1], got                     # nohup'd, reparented: caught
+os.kill(got[0][0], 15)
+if subprocess.run(["tmux", "ls"], capture_output=True).returncode:  # no tmux server: a new one would inherit the test env
+    print("ok detached (tmux case skipped: no tmux server)"); raise SystemExit
+subprocess.run(["tmux", "new-session", "-d", "-s", sid, *nap], env={**os.environ, "CLAUDE_CODE_SESSION_ID": sid}, check=True)
+_t.sleep(1)
+tpid = int(subprocess.run(["tmux", "display", "-p", "-t", sid, "#{pane_pid}"], capture_output=True, text=True).stdout)
+try:
+    assert dn["detached"](sid, os.getpid(), dn["ps_rows"]()) == []  # tmux new-session: env from the tmux server, not caught
+    assert jn["job"]("Still running: pid=%d · eval · 09:00" % tpid)["alive"] is True   # ...so only the Still running line shows it
+finally:
+    subprocess.run(["tmux", "kill-session", "-t", sid])
+print("ok detached")
+
+# a worker's AskUserQuestion screen reads as menu (real screen)
+sn = {"re": re, "MENU": re.compile(r"^\s*❯\s*\d+\.\s"), "screen": lambda t: ask_screen, "os": os, "json": json, "glob": __import__("glob"), "datetime": __import__("datetime"), "hooked": lambda t: None}
+exec(src[src.index("def plain_options"):src.index("def bg(")], sn)
+ask_screen = ['──────────────────────────────────────────────────────────────────────────────',
+          '  Ask · Pick a fruit',
+          '  Apple or pear?',
+          '  ❯ 1. Apple (Recommended)',
+          '       Pick the apple.',
+          '    2. Pear',
+          '       Pick the pear.',
+          '    3. Type something else',
+          '  ↑/↓ to navigate · enter to select · esc to cancel']
+assert sn["state"]("p")[0] == "menu", sn["state"]("p")
+print("ok ask menu")
+
+
+# hooks: the worker's Claude writes its state; a question is not in the transcript until answered
+import subprocess, sys, time as _t, datetime as _dt
+home = tempfile.mkdtemp()
+hk = {"os": os, "json": json, "glob": __import__("glob"), "datetime": _dt, "time": _t}
+HOOK = pathlib.Path(__file__).with_name("state_hook.py").read_text()
+def fire(ev, **kw):
+    env = dict(os.environ, HOME=home, TMUX_PANE="%7")
+    subprocess.run([sys.executable, "-c", HOOK], input=json.dumps({"hook_event_name": ev, "session_id": "s1", **kw}),
+                   text=True, env=env, check=True)
+    return json.load(open(os.path.join(home, ".claude/dispatch-state/7.json")))
+two = [{"question": "Format?", "options": [{"label": "A"}, {"label": "B"}]}, {"question": "Cohort?", "options": [{"label": "C"}, {"label": "D"}]}]
+assert fire("UserPromptSubmit")["state"] == "busy"
+q = fire("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": two})
+assert q["state"] == "menu" and len(q["questions"]) == 2, q                    # a two-tab form
+n = fire("Notification", notification_type="permission_prompt", message="Claude needs your permission")
+assert n["state"] == "menu" and n["questions"] == two, n                         # its notice keeps the questions
+assert fire("PostToolUse", tool_name="AskUserQuestion")["state"] == "busy"       # answered
+assert "questions" not in fire("Notification", notification_type="permission_prompt")  # a plain permission prompt
+assert fire("Stop")["state"] == "idle"
+fire("Notification", notification_type="idle_prompt")                            # other notices change nothing
+assert json.load(open(os.path.join(home, ".claude/dispatch-state/7.json")))["state"] == "idle"
+env = dict(os.environ, HOME=home); env.pop("TMUX_PANE", None)
+subprocess.run([sys.executable, "-c", HOOK], input='{"hook_event_name":"Stop"}', text=True, env=env, check=True)  # no tmux: no-op
+print("ok hook")
+
+# hooked(): Esc runs no hook, the transcript's interrupt line after the hook's time ends menu/busy (tested on a real pane)
+tr = tempfile.mkdtemp()
+ns2 = dict(hk, tm=lambda *x: "%7", projdir=lambda t: tr, STATE_DIR=os.path.join(home, ".claude/dispatch-state"))
+exec(src[src.index("def interrupted_after"):src.index("def plain_options")], ns2)
+fire("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": two})
+assert ns2["hooked"]("p")["state"] == "menu"
+at = json.load(open(os.path.join(home, ".claude/dispatch-state/7.json")))["at"]
+iso = lambda x: _dt.datetime.fromtimestamp(x, _dt.timezone.utc).isoformat().replace("+00:00", "Z")
+with open(os.path.join(tr, "a.jsonl"), "w") as f:
+    f.write(json.dumps({"type": "user", "timestamp": iso(at - 60), "message": {"content": "[Request interrupted by user]"}}) + "\n")
+assert ns2["hooked"]("p")["state"] == "menu"                                     # an older interrupt does not count
+with open(os.path.join(tr, "a.jsonl"), "a") as f:
+    f.write(json.dumps({"type": "user", "timestamp": iso(at + 5), "message": {"content": "[Request interrupted by user for tool use]"}}) + "\n")
+assert ns2["hooked"]("p")["state"] == "idle"
+ns2["tm"] = lambda *x: "%8"
+assert ns2["hooked"]("p") is None                                                # no hook in that pane: screen guess
+print("ok hooked")
+

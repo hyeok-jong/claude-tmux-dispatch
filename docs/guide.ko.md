@@ -57,9 +57,9 @@ sequenceDiagram
 | `scripts/worker.py` | **일꾼** 기계 (`ssh`, `docker exec`로 stdin에 실어 보냄) | 창과 기록 파일을 읽고, 메시지를 붙여 넣고, 키를 누름 |
 | `board/` (Claude Code mod) | 이 플러그인을 불러온 모든 Claude Code 대화 | dispatch에서는 현황판 칸. 모든 대화에서 그 계정의 한도 사용량을 `~/.claude/dispatch-usage`에 씀 |
 | `board/web/server.py` | dispatch 기계, `127.0.0.1:8787` | 브라우저 현황판 |
-| `dispatch/`(또는 `docs/dispatch/`) | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `seen.json`·`board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것) |
+| `dispatch/`(또는 `docs/dispatch/`) | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것) |
 
-일꾼 기계에는 설치할 것이 없습니다. `tmux`, Python 3.8 이상, 로그인된 Claude Code만 있으면 됩니다.
+일꾼 기계에는 `tmux`, Python 3.8 이상, 로그인된 Claude Code가 있어야 하고, `install.sh`를 한 번 돌립니다(`--no-board`면 충분). `scripts/state_hook.py`가 `~/.claude/settings.json` 훅에 들어가, 일꾼 자신의 Claude가 일하는 중·질문(질문 내용 포함)·쉼을 `~/.claude/dispatch-state/<창>.json`에 적고 `worker.py`는 화면을 짐작하지 않고 그것을 읽습니다. docker 안이면 컨테이너 안에서 돌립니다. 훅이 없는 창은 화면을 봅니다.
 
 ### 메시지 보내기 (`ask`)
 
@@ -150,6 +150,7 @@ git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-disp
 
 ```
 skill:  /home/you/.claude/skills/tmux-dispatch -> /home/you/.claude-tmux-dispatch/skills/tmux-dispatch
+hook:   state hook added to /home/you/.claude/settings.json for 6 events (backup next to it)
 board:  added to CLAUDE_CODE_PLUGIN_DIRS in /home/you/.claude/settings.json (backup next to it)
 done. Open a new Claude Code session inside tmux and say: "dispatch this to the worker in pane web:0.0"
 ```
@@ -275,7 +276,7 @@ dispatch 대화에 입력합니다(한국어로 써도 됩니다).
 1. dispatch가 두 창을 `status`로 보고, 어디에 무엇을 보내는지 한 줄로 알린 뒤 `ask` 두 개를 백그라운드로 돌립니다.
 2. web 일꾼이 테스트를 돌리려 하자 승인 질문이 뜹니다(기본 권한 모드). `ask`가 `state: menu`로 돌아오고, dispatch가 질문을 보여 줍니다.
 
-![dispatch가 일꾼의 질문을 전하고, 현황판에 두 일꾼이 WAITING](images/master-relays-question.png)
+![dispatch가 일꾼의 질문을 전하고, 현황판에 두 일꾼이 Need!](images/master-relays-question.png)
 
 3. `1`이라고 답하면 dispatch가 `choose web:0.0 1`, 이어서 `wait web:0.0 --id 701909d3`을 돌립니다. 그 뒤의 질문(파일 수정, 커밋)도 같은 길로 옵니다.
 4. trainer는 `train.py`를 백그라운드로 돌리고 끝나면 확인하겠다고 답했습니다. 그 차례는 끝났으므로 dispatch는 `wait train:0.0`(id 없이)을 걸어, 학습이 끝나 trainer가 새로 쓰는 차례의 답을 받습니다. 기다리기 전에 학습이 먼저 끝나면 그 답은 놓치니, 그때는 `status`의 답을 봅니다.
@@ -288,7 +289,7 @@ dispatch 대화에 입력합니다(한국어로 써도 됩니다).
 
 ### 7. 현황판에서 답 전문 읽기
 
-새 답이 온 카드는 내가 읽음 표시를 할 때까지 **WAITING**으로 남습니다. 카드를 열고(번호 키나 클릭) **Last reply**를 읽은 뒤 **Mark read**(`c`). 브라우저로 보려면 **Web ○**(`w`).
+카드를 열면(번호 키나 클릭) **Last reply**와 장부가 보입니다. 브라우저로 보려면 **Web ○**(`w`).
 
 ![웹 현황판](images/web-board.png)
 
@@ -460,20 +461,22 @@ printf '%s' "$PROMPT" | ssh -o BatchMode=yes gpu-box \
 
 ### 카드 상태
 
+배지는 일꾼의 상태 훅이 알린 Claude 자신의 상태입니다.
+
 | 표시 | 뜻 |
 |---|---|
 | **WORKING** (도는 아이콘) | 일하는 중, 또는 쉬는 화면이지만 백그라운드 셸이 도는 중 |
-| **WAITING** `?` | 질문이 떠 있음, 아직 읽음 표시 안 한 새 답, 또는 `stuck?` 백그라운드 셸 |
-| **FINISHED** ✓ | 쉼, 답 읽음 |
+| **Need!** `?` | 질문이 떠 있음(답할 것이 있음), 또는 `stuck?` 백그라운드 셸 |
+| **BREAK** ✓ | Claude가 쉬는 중 |
 | **OFFLINE** | `worker.py`가 창에 닿지 못함 (SSH 끊김, 창 없음, Claude 아님) |
 
 ### 단축키 (칸에 초점이 있을 때)
 
-`0`–`9` 카드의 답·장부 열기 · `c` 읽음 · `u` 안 읽음으로 · `a` 전체 기록 · `x` 닫기 · `w` 웹 현황판 켜기·끄기 · `-` / `=` 크기 · `d` 입력창 위 줄에서 칸 다시 열기 · `/workers`로도 다시 열림.
+`0`–`9` 카드의 답·장부 열기 · `a` 전체 기록 · `x` 닫기 · `w` 웹 현황판 켜기·끄기 · `-` / `=` 크기 · `d` 입력창 위 줄에서 칸 다시 열기 · `/workers`로도 다시 열림.
 
 ### 쓰는 파일
 
-dispatch 폴더의 `dispatch/seen.json`(읽음 표시, 웹 현황판과 같이 씀)과 `dispatch/board-state.json`(웹 현황판이 보여 주는 내용), `dispatch/watch.json`(`worker.py watch`가 이미 알린 것), 플러그인이 도는 모든 홈 폴더의 `~/.claude/dispatch-usage`. 앞의 셋은 git에 넣지 마세요.
+dispatch 폴더의 `dispatch/board-state.json`(웹 현황판이 보여 주는 내용)과 `dispatch/watch.json`(`worker.py watch`가 이미 알린 것), 플러그인이 도는 모든 홈 폴더의 `~/.claude/dispatch-usage`, 일꾼 기계마다 `~/.claude/dispatch-state/<창>.json`(상태 훅). 앞의 둘은 git에 넣지 마세요.
 
 ---
 
@@ -500,7 +503,7 @@ Claude Code가 보여 주는 입력 제안이지 메시지가 아닙니다. `wor
 **`{"error": "a question is waiting on screen; answer it with choose first"}`**
 의도된 동작입니다. `choose`로 답하고(dispatch가 먼저 나에게 묻습니다) 같은 id로 `wait`하세요.
 
-**일꾼이 `stuck? · 1 background shell(s) 369m with no CPU`와 함께 WAITING**
+**일꾼이 `stuck? · 1 background shell(s) 369m with no CPU`와 함께 Need!**
 백그라운드 명령이 30분 넘게 아무것도 안 하고 있습니다. 조건이 끝내 참이 되지 않는 대기 루프인 경우가 많습니다(예: 자기 자신을 찾는 `pgrep -f`). 무엇을 기다리는지 일꾼에게 묻거나 `esc`로 멈추세요.
 
 **현황판이 안 뜸**

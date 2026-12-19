@@ -69,6 +69,8 @@
 
   .lines { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 8px; margin: 0; }
   .lines dt { color: var(--ink-soft); font-size: 13px; line-height: 21px; }
+  /* the Now label's own color, apart from the badge */
+  .lines dt.l-working { color: var(--claude); } .lines dt.l-running { color: var(--accent); } .lines dt.l-done { color: var(--finished); }
   .lines dd { margin: 0; overflow: hidden; overflow-wrap: anywhere; }
   .lines .t { color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-right: 8px; }
   .empty { color: var(--ink-soft); }
@@ -79,15 +81,12 @@
   summary { cursor: pointer; color: var(--accent); font-size: 13px; width: max-content; border-radius: var(--r-s); }
   .reply { white-space: pre-wrap; font-size: 13px; line-height: 1.6; max-height: 420px; overflow: auto; margin-top: 8px;
     padding: 12px 14px; border-radius: var(--r-s); background: var(--sunk); border: 1px solid var(--line); }
-  .confirm { font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; border-radius: var(--r-s); padding: 4px 12px;
-    border: 1px solid var(--accent); color: var(--accent); background: transparent; margin-left: auto; }
 
   @media (hover: hover) {
     .ghost:hover { color: var(--ink); background: var(--sunk); }
     summary:hover { text-decoration: underline; text-underline-offset: 0.2em; }
-    .confirm:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   }
-  .ghost:active, .confirm:active { transform: translateY(1px); }
+  .ghost:active { transform: translateY(1px); }
 
   aside { border-left: 1px solid var(--line); background: var(--surface); overflow-y: auto; padding: 20px 20px 32px; }
   aside h2 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink-soft); }
@@ -133,8 +132,7 @@
 </div>
 <script>
 // Shows the terminal pane's own state (dispatch/board-state.json, written by board/hooks/register.tsx); asks no worker.
-const sig = r => `${(r ?? '').length}:${(r ?? '').slice(-80)}`
-const LOOK = { busy: ['Working', 'working'], menu: ['Waiting', 'waiting'], idle: ['Finished', 'finished'], error: ['Offline', 'offline'], checking: ['Checking', 'offline'] }
+const LOOK = { busy: ['Working', 'working'], menu: ['Need!', 'waiting'], idle: ['Break', 'finished'], error: ['Offline', 'offline'], checking: ['Checking', 'offline'] }
 // request text that is not a task: a resumed session's summary, the dispatch header
 const clean = t => /This session is being continued/.test(t ?? '') ? '' : (t ?? '').replace(/^(done|asks) · /, '').replace(/\[dispatch[^\]]*\]\s*/, '')
 // "claude-opus-5-5" -> "Opus 5.5", as the pane's shortModel
@@ -160,7 +158,7 @@ setInterval(() => {
   tick = (tick + 1) % 1000
   for (const m of document.querySelectorAll('.mascot[data-state="busy"], .mascot[data-state="menu"]')) m.textContent = mascot(m.dataset.state, tick)
 }, 250)
-const KIND = { done: 'done', asked: 'asked', note: 'note' }
+const KIND = { done: 'done', asked: 'asked', note: 'note', pending: 'asked', decided: 'done' }
 let data = null
 const openDetails = new Set()
 
@@ -171,12 +169,6 @@ const el = (tag, attrs = {}, ...kids) => {
   return e
 }
 
-// back: an empty signature never matches, so the reply reads Waiting again
-async function confirmRead(r, back = false) {
-  if (!back) openDetails.delete(r.name)  // confirming folds the card's Last reply
-  await fetch('/api/confirm', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: r.name, sig: back ? '' : sig(r.reply) }) })
-  await load()
-}
 
 // account limits from worker.py (~/.claude/dispatch-usage); 90+ danger, 70+ warning
 function usedEl(u) {
@@ -186,10 +178,10 @@ function usedEl(u) {
   return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Claude account limit used (5-hour, weekly)' }, t)
 }
 
-function card({ name, n, state, unseen, now, reply, role, where, who, lead, usage }) {
+function card({ name, n, state, running, now, reply, role, where, who, lead, usage }) {
   const [label, cls] = LOOK[state] ?? LOOK.error
-  // one Now line, the whole text: no Task or Last lines
-  const lines = [['Now', now || el('span', { class: 'empty' }, 'Nothing yet')]]
+  // the badge is Claude's own state; the label adds its Still running job: Working · Running · Done
+  const lines = [[state === 'busy' ? 'Working' : running ? 'Running' : 'Done', now || el('span', { class: 'empty' }, 'Nothing yet')]]
   let det = null
   if (reply) {
     det = el('details', {}, el('summary', {}, 'Last reply'), el('div', { class: 'reply' }, reply))
@@ -205,14 +197,11 @@ function card({ name, n, state, unseen, now, reply, role, where, who, lead, usag
       el('span', { class: 'state' }, label),
       el('div', { class: 'meta' }, role ? el('span', {}, role) : null, el('span', {}, where)),
       who || usage ? el('div', { class: 'who' }, who, who && usedEl(usage) ? ' · ' : '', usedEl(usage)) : null),
-    el('dl', { class: 'lines' }, lines.flatMap(([k, v]) => [el('dt', {}, k), el('dd', {}, v)])),
-    det || unseen ? el('div', { class: 'foot' }, det,
-      unseen ? el('button', { class: 'confirm', type: 'button', onclick: () => confirmRead({ name, reply }) }, 'Mark read')
-      : state === 'idle' && reply ? el('button', { class: 'confirm', type: 'button', onclick: () => confirmRead({ name, reply }, true) }, 'Mark unread') : null) : null))
+    el('dl', { class: 'lines' }, lines.flatMap(([k, v]) => [el('dt', { class: `l-${k.toLowerCase()}` }, k), el('dd', {}, v)])),
+    det ? el('div', { class: 'foot' }, det) : null))
 }
 
 function render() {
-  const seen = data.seen ?? {}
   const rows = data.rows ?? []
   const info = data.info ?? {}
   const entries = data.log ?? []
@@ -224,23 +213,25 @@ function render() {
 
   const cards = rows.map((r, i) => {
     const w = workers.find(x => x.name === r.name) ?? {}
-    const unseen = r.state === 'idle' && r.name in seen && seen[r.name] !== sig(r.reply)
-    const state = unseen ? 'menu' : r.state
+    const state = r.state
     const asked = lastOf(r.name, 'asked'), done = lastOf(r.name, 'done')
     const open = asked && (!done || entries.indexOf(asked) > entries.indexOf(done))
-    const now = [unseen && 'New reply to read ·', open && asked.from && `${asked.from} →`, clean(r.activity)].filter(Boolean).join(' ')
-    return { name: r.name, n: i + 1, state, unseen, now, reply: r.reply, role: r.role,
+    const now = [open && asked.from && `${asked.from} →`, clean(r.activity)].filter(Boolean).join(' ')
+    return { name: r.name, n: r.n ?? i + 1, state, running: r.running, now, reply: r.reply, role: r.role,
       where: [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', info[r.name]?.project ?? w.project].filter(Boolean).join(' › '),
       who: whoLine(info[r.name]), lead: leads.has(r.name), usage: r.usage }
   })
-  const me = data.me === 'waiting' ? 'menu' : data.me === 'busy' ? 'busy' : 'idle'
-  const self = { name: 'dispatch', n: 0, state: me, now: me === 'busy' ? 'relaying and writing up' : me === 'menu' ? 'waiting for your answer' : 'waiting for your next request', role: 'Master',
+  // dispatch's open decisions from the ledger, as the pane works them out (register.tsx openDecisions)
+  const decisions = data.decisions ?? []
+  const me = data.me === 'waiting' || decisions.length ? 'menu' : data.me === 'busy' ? 'busy' : 'idle'
+  const self = { name: 'dispatch', n: 0, state: me, role: 'Master',
+    now: data.me === 'waiting' ? 'waiting for your answer' : decisions.length ? `${decisions.length} pending · ${decisions.join('; ')}` : me === 'busy' ? 'relaying and writing up' : 'waiting for your next request',
     where: ['this machine', info.dispatch?.project].filter(Boolean).join(' › '), who: whoLine(info.dispatch) }
 
-  const count = k => cards.filter(c => c.state === k).length
+  const count = k => cards.filter(c => c.state === k).length + (k === 'menu' ? decisions.length : 0)
   document.getElementById('counts').replaceChildren(
-    el('span', {}, el('b', {}, count('busy')), ' working'), el('span', {}, el('b', {}, count('menu')), ' waiting'),
-    el('span', {}, el('b', {}, count('idle')), ' finished'))
+    el('span', {}, el('b', {}, count('busy')), ' working'), el('span', {}, el('b', {}, count('menu')), ' need'),
+    el('span', {}, el('b', {}, count('idle')), ' break'))
   const inGroup = new Set(groups.flatMap(g => g.workers))
   const blocks = [['', [self]], ...groups.map(g => [g.name, cards.filter(c => g.workers.includes(c.name))]),
     [groups.length ? 'Other' : '', cards.filter(c => !inGroup.has(c.name))]].filter(([, l]) => l.length)

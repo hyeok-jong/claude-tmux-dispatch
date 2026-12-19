@@ -1,4 +1,4 @@
-"""python3 test_server.py — the web board's guards (Host, content type, bad JSON, parallel confirms)."""
+"""python3 test_server.py — the web board's guards (Host, bad state file) and what it serves."""
 import json, os, sys, tempfile, threading, urllib.request
 from http.server import ThreadingHTTPServer
 
@@ -8,16 +8,16 @@ import server
 
 folder = tempfile.mkdtemp()
 os.makedirs(os.path.join(folder, "dispatch"))
-open(os.path.join(folder, "dispatch", "board-state.json"), "w").write("[1, 2]")  # not an object
-ThreadingHTTPServer.request_queue_size = 64
+state = os.path.join(folder, "dispatch", "board-state.json")
+open(state, "w").write("[1, 2]")  # not an object
 srv = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(folder))
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 port = srv.server_address[1]
 
 
-def req(path, body=None, ctype="application/json", host=None):
+def req(path, body=None, host=None):
     r = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body and json.dumps(body).encode(),
-                               headers={"Content-Type": ctype, **({"Host": host} if host else {})})
+                               headers={"Content-Type": "application/json", **({"Host": host} if host else {})})
     try:
         with urllib.request.urlopen(r) as resp:
             return resp.status, json.loads(resp.read() or b"{}") if path.startswith("/api") else None
@@ -25,15 +25,22 @@ def req(path, body=None, ctype="application/json", host=None):
         return e.code, None
 
 
-assert req("/api/state?t=1") == (200, {"seen": {}}), req("/api/state?t=1")
+assert req("/api/state?t=1") == (200, {}), req("/api/state?t=1")
 assert req("/?x=1")[0] == 200
 assert req("/api/state", host=f"attacker.example:{port}")[0] == 403
-assert req("/api/confirm", {"name": "a", "sig": "x"}, ctype="text/plain")[0] == 415
-open(server.seen_path(folder), "w").write("[1]")
-assert req("/api/confirm", {"name": "a", "sig": "x"}) == (200, {"a": "x"})
-ts = [threading.Thread(target=req, args=("/api/confirm", {"name": f"w{i}", "sig": "s"})) for i in range(40)]
-[t.start() for t in ts]
-[t.join() for t in ts]
-assert len(server.read_seen(folder)) == 41, len(server.read_seen(folder))
+assert req("/api/confirm", {"name": "a", "sig": "x"})[0] == 501   # confirms are gone: no POST at all
+
+# a worker idle with a Still running job, and its board number, reach the page as the pane wrote them
+row = {"name": "trainer", "n": 2, "state": "idle", "running": True, "activity": "M3 training · 14:30 · late?"}
+open(state, "w").write(json.dumps({"rows": [row]}))
+assert req("/api/state")[1]["rows"] == [row]
+page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")).read()
+assert "state === 'busy' ? 'Working' : running ? 'Running' : 'Done'" in page and "r.n ?? i + 1" in page
+assert ".lines dt.l-working { color: var(--claude); }" in page and "l-${k.toLowerCase()}" in page
+assert "idle: ['Break'" in page and "menu: ['Need!'" in page and "busy: ['Working'" in page   # Claude's badge: WORKING or BREAK
+# dispatch's open decisions come through board-state.json and the page shows them on the dispatch card
+open(state, "w").write(json.dumps({"rows": [], "decisions": ["survey model"]}))
+assert req("/api/state")[1]["decisions"] == ["survey model"]
+assert "data.decisions ?? []" in page and "(k === 'menu' ? decisions.length : 0)" in page
 srv.shutdown()
 print("ALL PASS")

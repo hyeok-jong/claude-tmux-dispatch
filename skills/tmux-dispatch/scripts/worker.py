@@ -3,9 +3,11 @@
 Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the script goes on stdin:
   ssh host "python3 - <cmd> <tmux-target> [options]" < worker.py      (docker: ... docker exec -i box python3 - ...)
 
-  status <t>                      {"state": idle|busy|menu, "screen": [...], "task", "step", "reply", "bg", "stalled", "usage"}
+  status <t>                      {"state": idle|busy|menu, "screen": [...], "task", "step", "reply", "bg", "stalled", "usage", "job"}
                                   menu = a permission or choice question is up, bg = background shells still running,
-                                  stalled = why they look stuck (else ""), usage = account 5h/week limit % (see usage())
+                                  stalled = why they look stuck (else ""), usage = account 5h/week limit % (see usage()),
+                                  job = the last reply's "Still running: pid=…" line with alive, else a process left running
+                                  from this conversation (found by CLAUDE_CODE_SESSION_ID, "auto": true), else {}
                                   task/step/reply: last request, last tool call and last reply text, read from the transcript
   screen <t> [--lines N]          the last N screen lines as text
   ask <t> --from "<machine · project>" [--b64 MSG | stdin] [--timeout S] [--no-wait]
@@ -14,6 +16,10 @@ Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the s
   wait <t> [--id ID] [--timeout S]  keep waiting for the reply to message ID; without --id, for the next turn that ends
   choose <t> N [--b64 TEXT]       answer the question on screen with option N (TEXT: typed after it, for "type something else")
                                   a list without numbers (the folder-trust question): N counts its lines from the top
+  choose <t> --each 1,2           a form of several questions (tabs): one number per question, then Submit; answered = hook saw it
+  (state)                         state_hook.py, put on every machine by install.sh: the worker's own Claude writes
+                                  busy/menu(+questions)/idle to ~/.claude/dispatch-state/<pane>.json; every command reads that,
+                                  not the screen. Only a pane the hook has not run in yet falls back to the screen.
   esc <t>                         interrupt what it is doing
   stop <t>                        leave Claude with /exit (refuses while busy or on a question)
   watch <master folder> [--timeout S]  every worker in dispatch/board.json, local or SSH: return as soon as one has a new
@@ -32,11 +38,39 @@ FULL = False  # --full: the whole reply; by default the master reads only the wo
 
 
 def brief(text):
-    """The reply as the master should read it: the last 'Summary:' block, else the last 600 chars, plus the full length."""
+    """The reply as the master should read it: the last 'Summary:' block, else the last 600 chars, plus the full length (and its Still running line)."""
     if FULL:
         return {"result": text}
     i = text.rfind("Summary:")
-    return {"summary": text[i:].strip() if i >= 0 else text[-600:], "chars": len(text)}
+    j = job(text)  # the Still running line sits just above Summary:, so pass it on
+    return {"summary": text[i:].strip() if i >= 0 else text[-600:], "chars": len(text), **({"job": j} if j else {})}
+
+
+JOB = re.compile(r"^[\s`*-]*Still running:\s*(\S+)\s*·\s*(.+?)\s*·\s*(.+?)[\s`*]*$", re.M)
+
+
+def job(text):
+    """The reply's last `Still running: <where> · <what> · <eta>` line: something left running after Claude's turn (training,
+    scp/rsync, a download, a server). where = pid=<n> here, or <host>:pid=<n> / a log path elsewhere.
+    -> {"where","what","eta","alive"} (+ "pid" here); alive = that pid still runs on this machine (or container),
+    None = elsewhere, not checked; {} without the line. One line only: the last one wins (one Now line per card).
+    shortcut: a reused pid after the job ended reads as alive; fine for the hours a job runs, add a start time if it bites."""
+    m = list(JOB.finditer(text or ""))
+    if not m:
+        return {}
+    where, what, eta = m[-1].groups()
+    here = re.fullmatch(r"pid=(\d+)", where)
+    if not here:
+        return {"where": where, "what": what, "eta": eta, "alive": None}
+    pid = here.group(1)
+    try:
+        os.kill(int(pid), 0)
+        alive = True
+    except PermissionError:
+        alive = True  # runs as another user
+    except (OSError, OverflowError):
+        alive = False
+    return {"where": where, "pid": int(pid), "what": what, "eta": eta, "alive": alive}
 
 
 def out(d, code=0):
@@ -76,6 +110,46 @@ def screen(t, lines=40):
     return [l.rstrip() for l in tm("capture-pane", "-p", "-t", t).splitlines() if l.strip()][-lines:]
 
 
+# The worker's own Claude Code says what it is doing, through hooks: a question is in its transcript only once it is
+# answered (a two-tab question up on screen was read as idle and nobody was told). The screen is only shown.
+STATE_DIR = os.path.expanduser("~/.claude/dispatch-state")  # written by state_hook.py (install.sh puts it on every machine)
+
+
+def interrupted_after(t, at):
+    """Esc (on a question or mid-work) runs no hook; the transcript gets '[Request interrupted by user' (tested on a real pane)."""
+    files = glob.glob(projdir(t) + "/*.jsonl")
+    if not files:
+        return False
+    path = max(files, key=os.path.getmtime)
+    if os.path.getmtime(path) < at:
+        return False
+    with open(path, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(path) - 400_000))
+        lines = fh.read().splitlines()
+    for ln in reversed(lines):
+        if b"[Request interrupted by user" not in ln:
+            continue
+        try:
+            ts = json.loads(ln).get("timestamp", "")
+            when = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+        except (ValueError, AttributeError):
+            continue
+        return when > at
+    return False
+
+
+def hooked(t):
+    """The hook's state for this pane, or None when the hook is not on this machine / has not run in this pane yet."""
+    pane = tm("display", "-p", "-t", t, "#{pane_id}").strip().lstrip("%")
+    try:
+        h = json.load(open(os.path.join(STATE_DIR, pane + ".json")))
+    except (OSError, ValueError):
+        return None
+    if h.get("state") in ("menu", "busy") and interrupted_after(t, h.get("at", 0)):
+        h["state"] = "idle"
+    return h
+
+
 def plain_options(s):
     """Lines of a list without numbers (folder trust, account switch): the cursor line just above the confirm hint and
     its neighbours indented 2 more than it (past the `❯ `). Read up from the hint, so a `❯` echoed in the conversation
@@ -94,8 +168,15 @@ def plain_options(s):
     return s[top:bot + 1]
 
 
+
 def state(t):
     s = screen(t)
+    if plain_options(s):  # folder trust / account screens come before the session and its hooks
+        return "menu", s
+    h = hooked(t)
+    if h:
+        # shortcut: a Claude that crashes mid-turn stays "busy" here (no Stop hook); upgrade if a worker is ever seen so
+        return h["state"], s
     if any(MENU.match(l) for l in s) and any("esc to cancel" in l or "Do you want" in l for l in s):
         return "menu", s
     if plain_options(s):
@@ -141,12 +222,61 @@ def stalled(rows, root, min_s=1800):
 def stall(t):
     try:
         root = int(tm("display", "-p", "-t", t, "#{pane_pid}").strip())
-        ps = subprocess.run(["ps", "-eo", "pid=,ppid=,pcpu=,etime=,args="], capture_output=True, text=True).stdout
-        rows = [(int(a), int(b), float(c), secs(e), rest) for a, b, c, e, rest in
-                (l.split(None, 4) + [""] * (5 - len(l.split(None, 4))) for l in ps.splitlines() if l.strip())]
-        return stalled(rows, root)
+        return stalled(ps_rows(), root)
     except Exception:
         return ""
+
+
+def detached(sid, root, rows):
+    """Processes left running from this worker's conversation: they carry CLAUDE_CODE_SESSION_ID=<sid> (nohup, setsid and &
+    keep it) but are no longer under the pane (Claude itself, its shells, MCP servers and hooks are). rows: ps rows as in
+    stalled. -> [(pid, args)]. Not caught: started by `tmux new-session` (env from the tmux server), elsewhere (ssh,
+    docker exec), and on a Mac system binaries such as /usr/bin/rsync (ps -E hides their env): the Still running line covers those.
+    shortcut: only the current session id; a job started before /clear or a resume is missed, the Still running line covers it."""
+    if not sid:
+        return []
+    kids = {}
+    for r in rows:
+        kids.setdefault(r[1], []).append(r[0])
+    under, todo = {root}, [root]
+    while todo:
+        for k in kids.get(todo.pop(), []):
+            if k not in under:
+                under.add(k); todo.append(k)
+    tag = "CLAUDE_CODE_SESSION_ID=" + sid
+    if os.path.exists("/proc/self/environ"):
+        def has(pid):
+            try:
+                return tag.encode() in open(f"/proc/{pid}/environ", "rb").read().split(b"\0")
+            except OSError:
+                return False
+        env = {r[0] for r in rows if r[0] not in under and has(r[0])}
+    else:
+        ps = subprocess.run(["ps", "-E", "-ww", "-eo", "pid=,command="], capture_output=True, text=True).stdout
+        env = {int(l.split(None, 1)[0]) for l in ps.splitlines() if re.search(re.escape(tag) + r"(\s|$)", l)}
+    return [(r[0], r[4]) for r in rows if r[0] in env and r[0] not in under]
+
+
+def ps_rows():
+    ps = subprocess.run(["ps", "-eo", "pid=,ppid=,pcpu=,etime=,args="], capture_output=True, text=True).stdout
+    return [(int(a), int(b), float(c), secs(e), rest) for a, b, c, e, rest in
+            (l.split(None, 4) + [""] * (5 - len(l.split(None, 4))) for l in ps.splitlines() if l.strip())]
+
+
+def jobs(t, reply, sid):
+    """The Still running line while it may still run, else what detached() finds (named by its command, no eta)."""
+    line = job(reply)
+    if line and line.get("alive") is not False:
+        return line
+    try:
+        found = detached(sid, int(tm("display", "-p", "-t", t, "#{pane_pid}").strip()), ps_rows())
+    except Exception:
+        found = []
+    if not found:
+        return line
+    pid, args = found[0]
+    more = f" +{len(found) - 1} more" if len(found) > 1 else ""
+    return {"where": f"pid={pid}", "pid": pid, "what": args[:60] + more, "eta": "", "alive": True, "auto": True}
 
 
 def must_be_claude(t):
@@ -168,7 +298,9 @@ def pending_input(t):
     raw = tm("capture-pane", "-e", "-p", "-t", t)
     raw = re.sub(r"\x1b\[2m.*?(?=\x1b\[(?:0|22)?m|$)", "", raw, flags=re.M)
     s = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw).replace("\xa0", " ").splitlines()
-    rules = [i for i, l in enumerate(s) if l.strip() and set(l.strip()) <= {"─"}]
+    # a rule can carry the session's name as a title ("─── [dispatch · … #8ed43717] ( (Branch 2) ─"): missed, the box
+    # ran up to the rule above the status line and its "cost $5.60" read as unsent text
+    rules = [i for i, l in enumerate(s) if l.strip().startswith("───")]
     box = "".join(s[rules[-2] + 1:rules[-1]]).replace("❯", "").strip() if len(rules) >= 2 else ""
     # sent while busy, the message is queued and the box shows only this hint: that is sent, not pending
     return bool(box) and box != "Press up to edit queued messages"
@@ -240,7 +372,7 @@ def doing(t):
                         step = f"{x.get('name')}: {d}".strip()
         if task or start == 0:
             break
-    return {"task": task[:200], "step": step[:200], "reply": reply[-20_000:], "by": by}
+    return {"task": task[:200], "step": step[:200], "reply": reply[-20_000:], "by": by, "sid": os.path.basename(path)[:-6]}
 
 
 def wait(t, mid, timeout, since):
@@ -295,22 +427,29 @@ def wait(t, mid, timeout, since):
                          **brief("\n".join(texts.get(last, [])))})
         st, s = state(t)
         if st == "menu":
-            out({"id": mid, "state": "menu", "screen": s[-25:]}, 3)
+            out({"id": mid, "state": "menu", "questions": (hooked(t) or {}).get("questions"), "screen": s[-25:]}, 3)
         time.sleep(2)
     out({"id": mid, "timeout": True, "state": state(t)[0], "screen": screen(t, 15)}, 1)
 
 
 def fresh(prev, d):
     """Does this status hold something the master has not been told? -> (fire, signature to keep).
-    Busy, or idle with background shells still running, is still working: nothing to tell, keep the old signature.
+    Busy, or idle with background shells or a Still running job not known to be over (alive or unchecked), is still working:
+    nothing to tell, keep the old signature.
     No old signature (first sight) only records the baseline."""
+    j = d.get("job") or {}
+    if d.get("state") == "idle" and j and j.get("alive") is not False:  # a job runs: remember it, so its end fires once
+        return False, "job:" + j.get("where", "")
     st = "busy" if d.get("state") == "idle" and d.get("bg") else d.get("state")
     if st == "menu":
-        sig = "menu:" + "\n".join(d.get("screen", [])[-8:])
+        sig = "menu:" + (json.dumps(d["questions"], ensure_ascii=False) if d.get("questions") else "\n".join(d.get("screen", [])[-8:]))
     elif st == "idle" and d.get("reply"):
         sig = "idle:%d:%s" % (len(d["reply"]), d["reply"][-200:])
     else:
         return False, "" if prev is None else prev  # "" = seen with nothing to tell, so its first reply still counts
+    if st == "idle" and (j or (prev or "").startswith("job:")):  # its outside job ended: tell the master once even for
+        sig += ":job"                                                 # a dispatch request, so the next step gets sent
+        return prev is not None and sig != prev, sig
     # a dispatch request's reply already reaches dispatch through its own ask/wait: waking it twice costs a full re-read
     if st == "idle" and d.get("by") == "dispatch":
         return False, sig
@@ -359,8 +498,9 @@ def watch(folder, timeout, every=20):
                     json.dump(seen, f, ensure_ascii=False)
                 os.replace(sp + ".tmp", sp)
             if fire:
-                more = {"screen": d.get("screen", [])[-12:]} if d["state"] == "menu" else brief(d.get("reply", ""))
-                out({"name": w["name"], "state": d["state"], "by": d.get("by") or "user", "task": d.get("task", ""), **more})
+                more = {"questions": d.get("questions"), "screen": d.get("screen", [])[-12:]} if d["state"] == "menu" else brief(d.get("reply", ""))
+                out({"name": w["name"], "state": d["state"], "by": d.get("by") or "user", "task": d.get("task", ""), **more,
+                     **({"job": d["job"]} if d.get("job") else {})})
         time.sleep(every)
     out({"timeout": True}, 1)
 
@@ -376,6 +516,7 @@ ap.add_argument("--timeout", type=int, default=1800)
 ap.add_argument("--lines", type=int, default=40)
 ap.add_argument("--no-wait", action="store_true")
 ap.add_argument("--full", action="store_true")
+ap.add_argument("--each", help="choose on a form of several questions: one option number per question, e.g. 1,2")
 a = ap.parse_args()
 if a.id is not None and not a.id.strip():  # an empty --id would silently mean "wait for the next turn" and miss a reply already written
     out({"error": "--id is empty; pass the id that ask returned"}, 2)
@@ -388,7 +529,7 @@ text = base64.b64decode(a.b64).decode() if a.b64 else None
 
 if a.cmd == "status":
     st, s = state(t)
-    out({"state": st, "screen": s[-25:], **doing(t), "bg": bg(s), "stalled": stall(t) if bg(s) else "", "usage": usage(t)})
+    out({"state": st, "screen": s[-25:], "questions": (hooked(t) or {}).get("questions") if st == "menu" else None, **(dd := doing(t)), "bg": bg(s), "stalled": stall(t) if bg(s) else "", "usage": usage(t), "job": jobs(t, dd.get("reply"), dd.get("sid"))})
 if a.cmd == "screen":
     print("\n".join(screen(t, a.lines))); sys.exit(0)
 if a.cmd == "esc":
@@ -402,6 +543,23 @@ if a.cmd == "stop":
     out({"stopped": True})
 if a.cmd == "choose":
     st, s = state(t)
+    h = hooked(t) or {}
+    qs = h.get("questions") if st == "menu" and not plain_options(s) else None
+    if qs:  # a question from the hook: one number per question (tabs), then Submit when there are several (tested on a real pane)
+        picks = [int(x) for x in a.each.split(",")] if a.each else ([a.n] if a.n is not None else [])
+        if len(picks) != len(qs) or any(not 1 <= n <= len(q.get("options", [])) + 1 for n, q in zip(picks, qs)):
+            out({"error": f"give one option per question ({len(qs)}: --each 1,2,...)", "questions": qs}, 2)
+        for n in picks:
+            tm("send-keys", "-t", t, str(n)); time.sleep(1)
+        if text:
+            time.sleep(1); paste(t, text, verify=False)
+        if len(qs) > 1:
+            tm("send-keys", "-t", t, "Enter")  # the review tab opens on "Submit answers"
+        for _ in range(10):  # answered = the hook saw the tool finish (PostToolUse), not a guess from the screen
+            time.sleep(1)
+            if (hooked(t) or {}).get("state") != "menu":
+                out({"chose": picks, "answered": True, "state": state(t)[0]})
+        out({"chose": picks, "answered": False, "state": "menu", "screen": screen(t, 25)}, 1)
     opts = plain_options(s)
     if st == "menu" and opts and not any(MENU.match(l) for l in s):
         if a.n is None or not 1 <= a.n <= len(opts):
@@ -436,7 +594,14 @@ since = time.time()
 sent = paste(t, f"[dispatch · {a.sender} · {stamp} · #{mid}]\n"
          "(Sent by a dispatch Claude on the user's behalf, not typed by the user. "
          "Stop and ask before anything that needs approval; dispatch relays the question to the user. "
-         "End your reply with a 'Summary:' of at most 3 lines: dispatch reads only that, the user reads the rest on the board.)\n" + body)
+         "If the user has something to decide, end with a choice question (AskUserQuestion, 2-4 options, one marked "
+         "recommended) instead of asking in text (none for a plain report). "
+         "End your reply with a 'Summary:' of at most 3 lines, one short sentence each: what you did, the result, what the "
+         "user must decide (paths, hashes and sizes go in the body; the board shows it as Now). dispatch reads only that, "
+         "the user reads the rest on the board. "
+         "If you leave something running that is not picked up on its own (a new tmux window, something started over ssh or "
+         "docker exec, a system command like scp or rsync), put one line just above 'Summary:': "
+         "`Still running: pid=<n> · <what> · <expected end HH:MM>` (elsewhere: <host>:pid=<n> or a log path; several: the one that ends last).)\n" + body)
 if not sent:
     out({"id": mid, "sent": False, "error": "message is still in the input box after 4 Enters", "screen": screen(t, 15)}, 1)
 if a.no_wait:

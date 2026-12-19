@@ -66,6 +66,7 @@ Pick tmux-dispatch when your work is spread over machines and you want the sessi
 
 - [Claude Code](https://code.claude.com) on the dispatch machine and on each worker machine, logged in there.
 - `tmux` and Python 3.8+ wherever a worker runs (macOS or Linux). Workers must be started **inside tmux**.
+- On each worker machine, run `install.sh` too (`--no-board` is enough): it adds the state hook that tells the dispatch whether that Claude is working, asking or resting. Without it the dispatch falls back to guessing from the screen.
 - For remote workers: SSH keys from the dispatch machine, ideally with connection reuse (`ControlMaster`, see the guide).
 - The board needs a Claude Code version with mods (`claude plugin test` works). Without it, everything else still works.
 
@@ -75,7 +76,7 @@ Pick tmux-dispatch when your work is spread over machines and you want the sessi
 git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-dispatch && ~/.claude-tmux-dispatch/install.sh
 ```
 
-This links the skill into `~/.claude/skills/tmux-dispatch` and adds the board to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json` (backed up first). `--no-board` installs the skill only. To try the board without touching settings: `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
+This links the skill into `~/.claude/skills/tmux-dispatch`, adds the state hook (`scripts/state_hook.py`) to the hooks in `~/.claude/settings.json`, and adds the board to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json` (backed up first). `--no-board` leaves the board out (skill and hook only). To try the board without touching settings: `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
 
 ## Quick start
 
@@ -145,7 +146,7 @@ All from the same demo run.
 ## Repository layout
 
 ```
-install.sh                         link the skill, load the board
+install.sh                         link the skill, add the state hook, load the board
 skills/tmux-dispatch/
   SKILL.md                         what the dispatch Claude follows
   references/targets.md            reaching local / SSH / docker workers, and the traps
