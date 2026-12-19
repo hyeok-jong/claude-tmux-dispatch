@@ -97,6 +97,8 @@ export function arrange<R extends { name: string }>(list: R[], groups: Group[] =
 }
 
 const short = (name: string) => name.split('-')[0] ?? name
+// terminal cells a string takes: Hangul, CJK and full-width forms take two
+export const cells = (s: string) => [...s].reduce((n, c) => n + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1), 0)
 
 // Now line: the request it is on (from its transcript, no model call), plus the current step while busy.
 // The screen line is only the fallback (it says "Cooked for 3m" or "auto mode", not the job).
@@ -451,7 +453,6 @@ export const register: Register = on => {
     // dispatch: this session
     const meState = self === 'busy' ? 'busy' : self === 'waiting' ? 'menu' : 'idle'
     const meLook = self === 'busy' ? look.busy : self === 'waiting' ? look.menu : look.idle
-    const lastAny = entries[entries.length - 1]
 
     const history = open === '' ? [] : open === 'all' ? entries
       : open === 'dispatch' ? entries.filter(en => en.who === '' || en.from !== '')
@@ -536,7 +537,6 @@ export const register: Register = on => {
               <Text color={meLook.color} bold>{icon(meState)} </Text>
               <Text bold>dispatch </Text>
               <Text inverse color={meLook.color}>{meLook.label}</Text>
-              <Text dimColor> {lastAny ? lastAny.text : ''}</Text>
             </Text>
           </Button>
         ) : (
@@ -560,10 +560,6 @@ export const register: Register = on => {
                 <Text color={meLook.color}>Now   </Text>
                 <Text>{self === 'busy' ? 'relaying and writing up' : self === 'waiting' ? 'waiting for your answer' : 'waiting for your next request'}</Text>
               </Text>
-              <Text wrap="truncate-end" dimColor>
-                <Text>Last  </Text>
-                <Text>{lastAny ? `${lastAny.time.slice(6)}  ${lastAny.who && lastAny.who !== 'dispatch' ? short(lastAny.who) + ' · ' : ''}${lastAny.text}` : '-'}</Text>
-              </Text>
             </Box>
           </Box>
         </Button>
@@ -576,7 +572,11 @@ export const register: Register = on => {
           const asked = lastOf(r.name, 'asked')
           const pending = asked && indexOf(asked) > indexOf(done) ? asked : undefined
           const color = look[r.state].color
-          const height = 2 + 1 + metaRows + 1 + (pending ? 1 : 0) + 1
+          // Now shows the whole summary, wrapped; the tree beside the card needs its row count
+          // shortcut: counts cells, not word breaks, so a word-wrapped line can run one row past the tree; fine for a guide line
+          const nowText = `Now   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
+          const nowRows = Math.max(1, Math.ceil(cells(nowText) / Math.max(10, cols - 8 - (showMascot ? 10 : 0))))
+          const height = 2 + 1 + metaRows + nowRows
           const isLast = i === list.length - 1
           if (density === 0) {
             return (
@@ -618,20 +618,10 @@ export const register: Register = on => {
                       </Box>
                     </Box>
                     <Meta name={r.name} />
-                    <Text wrap="truncate-end">
+                    <Text wrap="wrap">
                       <Text color={color}>Now   </Text>
+                      {pending?.from ? <Arrow en={pending} /> : <Text />}
                       <Text>{r.activity || '-'}</Text>
-                    </Text>
-                    {pending && (
-                      <Text wrap="truncate-end">
-                        <Text color="suggestion">Task  </Text>
-                        {pending.from ? <Arrow en={pending} /> : <Text />}
-                        <Text>{pending.text}</Text>
-                      </Text>
-                    )}
-                    <Text wrap="truncate-end" dimColor>
-                      <Text>Last  </Text>
-                      <Text>{done ? `${done.time.slice(6)}  ${done.text}` : '-'}</Text>
                     </Text>
                   </Box>
                 </Box>

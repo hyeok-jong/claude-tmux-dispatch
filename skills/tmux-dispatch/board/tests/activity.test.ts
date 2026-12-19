@@ -147,3 +147,8 @@ test('Now uses the last ledger "asked" summary', () => {
   expect(ledgerTask(list, 'web')).toBe('write release notes')
   expect(ledgerTask(list, 'gpu')).toBeUndefined()
 })
+
+import { cells } from '../hooks/register'
+test('cells counts Hangul as two terminal columns', () => {
+  expect(cells('Now 학습')).toBe(8)
+})

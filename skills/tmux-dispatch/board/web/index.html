@@ -69,7 +69,7 @@
 
   .lines { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 8px; margin: 0; }
   .lines dt { color: var(--ink-soft); font-size: 13px; line-height: 21px; }
-  .lines dd { margin: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+  .lines dd { margin: 0; overflow: hidden; overflow-wrap: anywhere; }
   .lines .t { color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-right: 8px; }
   .empty { color: var(--ink-soft); }
   .who { grid-column: 2 / 4; color: var(--ink-soft); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -186,13 +186,10 @@ function usedEl(u) {
   return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Claude account limit used (5-hour, weekly)' }, t)
 }
 
-function card({ name, n, state, unseen, now, task, last, reply, role, where, who, lead, usage }) {
+function card({ name, n, state, unseen, now, reply, role, where, who, lead, usage }) {
   const [label, cls] = LOOK[state] ?? LOOK.error
-  const lines = [
-    now && ['Now', now],
-    task && ['Task', task],
-    ['Last', last ? [el('span', { class: 't' }, last.time.slice(6)), last.text] : el('span', { class: 'empty' }, 'Nothing yet')],
-  ].filter(Boolean)
+  // one Now line, the whole text: no Task or Last lines
+  const lines = [['Now', now || el('span', { class: 'empty' }, 'Nothing yet')]]
   let det = null
   if (reply) {
     det = el('details', {}, el('summary', {}, 'Last reply'), el('div', { class: 'reply' }, reply))
@@ -231,13 +228,13 @@ function render() {
     const state = unseen ? 'menu' : r.state
     const asked = lastOf(r.name, 'asked'), done = lastOf(r.name, 'done')
     const open = asked && (!done || entries.indexOf(asked) > entries.indexOf(done))
-    const now = r.state === 'busy' || r.state === 'menu' || r.state === 'error' ? clean(r.activity) : unseen ? 'New reply to read' : ''
-    return { name: r.name, n: i + 1, state, unseen, now, task: open ? asked.text : '', last: done, reply: r.reply, role: r.role,
+    const now = [unseen && 'New reply to read ·', open && asked.from && `${asked.from} →`, clean(r.activity)].filter(Boolean).join(' ')
+    return { name: r.name, n: i + 1, state, unseen, now, reply: r.reply, role: r.role,
       where: [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', info[r.name]?.project ?? w.project].filter(Boolean).join(' › '),
       who: whoLine(info[r.name]), lead: leads.has(r.name), usage: r.usage }
   })
   const me = data.me === 'waiting' ? 'menu' : data.me === 'busy' ? 'busy' : 'idle'
-  const self = { name: 'dispatch', n: 0, state: me, now: '', last: entries.at(-1), role: 'Master',
+  const self = { name: 'dispatch', n: 0, state: me, now: me === 'busy' ? 'relaying and writing up' : me === 'menu' ? 'waiting for your answer' : 'waiting for your next request', role: 'Master',
     where: ['this machine', info.dispatch?.project].filter(Boolean).join(' › '), who: whoLine(info.dispatch) }
 
   const count = k => cards.filter(c => c.state === k).length
