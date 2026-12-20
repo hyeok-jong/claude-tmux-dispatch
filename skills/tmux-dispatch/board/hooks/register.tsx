@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register } from 'claude-code'
 
-import type { Entry, Info, Row, View } from '../types'
+import type { Entry, Info, Question, Row, View } from '../types'
 
 const PANE = 'dispatch-board'
 const POLL_MS = 20_000
@@ -105,7 +105,7 @@ export const replySummary = (reply?: string): string | undefined => {
   return parts.length < 2 ? undefined : parts[parts.length - 1]!.trim().replace(/\s*\n+\s*/g, ' ') || undefined
 }
 // "M3 training · 14:30", with late? once that local time has passed (within 12h, so an eta after midnight is not late)
-export const jobLine = (j: Job, now = Date.now()) => {
+export const jobLine = (j: { what: string; eta?: string; alive?: boolean | null }, now = Date.now()) => {
   const m = (j.eta ?? '').match(/(\d\d?):(\d\d)/)
   const t = new Date(now), past = m ? ((t.getHours() * 60 + t.getMinutes() - (+m[1]! * 60 + +m[2]!)) % 1440 + 1440) % 1440 : 0 // minutes since eta
   const late = past > 0 && past < 720
@@ -128,6 +128,13 @@ export function nowLine(d: { state: string; screen?: string[]; task?: string; re
   if (d.state === 'busy') return (d.by === 'user' ? d.task : open?.text ?? since?.text) || fallback
   return replySummary(d.reply) ?? (asks(d.reply) ? `asks · ${lastLine(d.reply)}` : undefined) ?? done?.text ?? (d.task ? `done · ${d.task}` : fallback)
 }
+
+// A question screen as text: every question (header — question) and its options numbered as choose counts them.
+export const questionText = (qs: Question[]) =>
+  qs.map((q, i) => [
+    `${qs.length > 1 ? `${i + 1}/${qs.length} ` : ''}${q.header ? `${q.header} — ` : ''}${q.question}${q.multiSelect ? ' (several allowed)' : ''}`,
+    ...(q.options ?? []).map((o, j) => `  ${j + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`),
+  ].join('\n')).join('\n\n')
 
 // The name before that line: what the text is, not the state badge
 // Claude's own state badge per card
@@ -163,8 +170,9 @@ export function parseLog(md: string, names: string[]): Entry[] {
     // the exact name first: "lab-survey" also starts with lab-xray's short name "lab"
     const who = names.find(n => head === n) ?? names.find(n => head.startsWith(n) || head.startsWith(short(n))) ?? ''
     const body = who ? parts.slice(1).join(' · ') : rest
-    const kind = /^done/.test(body) ? 'done' : /^asked/.test(body) ? 'asked' : /^pending/.test(body) ? 'pending' : /^decided/.test(body) ? 'decided' : 'note'
-    const text = body.replace(/^(done|asked|note|pending|decided)(\([^)]*\))?:?\s*/, '')
+    const kind = /^done/.test(body) ? 'done' : /^asked/.test(body) ? 'asked' : /^pending/.test(body) ? 'pending' : /^decided/.test(body) ? 'decided'
+      : /^job done/.test(body) ? 'job done' : /^job/.test(body) ? 'job' : 'note'
+    const text = body.replace(/^(done|asked|note|pending|decided|job done|job)(\([^)]*\))?:?\s*/, '')
     const marked = body.match(/^\S+\(←\s*([\w-]+)/)?.[1]
     const from = names.find(n => marked && (n === marked || short(n) === marked)) ?? ''
     return [{ time: `${day.slice(5)} ${time}`, who, kind, text, from }]
@@ -183,6 +191,25 @@ export function openDecisions(list: Entry[]): string[] {
   return open
 }
 export const decisionLine = (open: string[]) => `${open.length} pending · ${open.join('; ')}`
+// dispatch's own long jobs (scp etc., whose pid it cannot see): "dispatch · job: X · 15:40" stays open until
+// "dispatch · job done: X" (X = the part before " · <eta>"); several at once. Ledger only, no model call.
+export function openJobs(list: Entry[]): { what: string; eta?: string }[] {
+  const open: { what: string; eta?: string }[] = []
+  for (const e of list) {
+    if (e.who !== 'dispatch') continue
+    const t = e.text.trim(), i = t.lastIndexOf(' · ')
+    if (e.kind === 'job') open.push(i < 0 ? { what: t } : { what: t.slice(0, i), eta: t.slice(i + 3) })
+    else if (e.kind === 'job done') { const k = open.findIndex(j => j.what === t); if (k >= 0) open.splice(k, 1) }
+  }
+  return open
+}
+export const jobsLine = (open: { what: string; eta?: string }[], now = Date.now()) =>
+  `${open.length} running · ${open.map(j => jobLine(j, now)).join('; ')}`
+// dispatch card's Now: a question screen first, then put-off decisions, then running jobs
+export const dispatchNow = (self: string, decisions: string[], jobs: { what: string; eta?: string }[], now = Date.now()) =>
+  self === 'waiting' ? 'waiting for your answer'
+    : [decisions.length ? decisionLine(decisions) : '', jobs.length ? jobsLine(jobs, now) : ''].filter(Boolean).join(' / ')
+      || (self === 'busy' ? 'relaying and writing up' : 'waiting for your next request')
 
 let polling = false
 let boardCache: Board | undefined
@@ -207,6 +234,7 @@ async function snapshot($: Store): Promise<void> {
     info: await read($, info),
     log: await read($, log),
     decisions: openDecisions(await read($, log)),
+    jobs: openJobs(await read($, log)).map(j => jobLine(j)),
     workers: (board?.workers ?? []).map(({ name, role, host, docker, project }) => ({ name, role, host, docker, project })),
     groups: board?.groups ?? [],
   }
@@ -256,7 +284,8 @@ export const register: Register = on => {
               const d = withBg(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
               if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
               return { ...base, state: d.state, running: running(d),
-                activity: nowLine(d, ledger.filter(e => e.who === w.name)), reply: d.reply ?? '', usage: d.usage }
+                activity: nowLine(d, ledger.filter(e => e.who === w.name)), reply: d.reply ?? '', usage: d.usage,
+                ...(d.state === 'menu' && d.questions?.length ? { questions: d.questions } : {}) }
             } catch (err) {
               return { ...base, state: 'error', activity: String(err).slice(0, 120) }
             }
@@ -357,7 +386,9 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const list = await read($, rows)
     const n = (st: string) => list.filter(r => r.state === st).length
-    const asks = n('menu') + openDecisions(await read($, log)).length
+    const ledger = await read($, log)
+    const asks = n('menu') + openDecisions(ledger).length
+    const runs = list.filter(r => r.running).length + openJobs(ledger).length
     return (
       <Box gap={1}>
         <Text wrap="truncate-end">
@@ -365,6 +396,7 @@ export const register: Register = on => {
           <Text color="warning">✳ {n('busy')}</Text>
           <Text color="error">  ? {asks}</Text>
           <Text color="success">  ✓ {n('idle')}</Text>
+          {runs > 0 && <Text color="suggestion">  ▶ {runs}</Text>}
         </Text>
         <Button key="reopen" hotkey="d" variant="primary" label="Open the dispatch pane" onPress={() => void reopen($)}>
           Open pane (d)
@@ -438,11 +470,13 @@ export const register: Register = on => {
       const r = list.find(x => x.name === who)
       return r ? look[r.state].color : 'inactive'
     }
-    const kindColor: Record<string, string> = { done: 'success', asked: 'suggestion', note: 'inactive', pending: 'error', decided: 'success' }
-    const glyph = (k: string) => (k === 'done' || k === 'decided' ? '✓' : k === 'asked' ? '→' : k === 'pending' ? '!' : '·')
+    const kindColor: Record<string, string> = { done: 'success', asked: 'suggestion', note: 'inactive', pending: 'error', decided: 'success', job: 'suggestion', 'job done': 'success' }
+    const glyph = (k: string) => (k === 'done' || k === 'decided' || k === 'job done' ? '✓' : k === 'asked' || k === 'job' ? '→' : k === 'pending' ? '!' : '·')
     const hms = (n: number) => new Date(n).toTimeString().slice(0, 8) // local time
     const icon = (st: string) => (st === 'busy' ? SPIN[t % SPIN.length] : st === 'menu' ? '?' : st === 'idle' ? '✓' : '×')
     const decisions = openDecisions(entries)
+    const jobs = openJobs(entries)
+    const runs = list.filter(r => r.running).length + jobs.length
     // dispatch's open decisions count as questions waiting on the user
     const count = (st: Row['state']) => list.filter(r => r.state === st).length + (st === 'menu' ? decisions.length : 0)
 
@@ -486,6 +520,16 @@ export const register: Register = on => {
               </Button>
             </Box>
             {(() => {
+              // a question screen: the whole question and its options from the state hook (the transcript has it only once answered)
+              const r = list.find(x => x.name === who)
+              return r?.state === 'menu' && r.questions?.length ? (
+                <Box flexDirection="column" borderStyle="round" borderColor="error" paddingX={1}>
+                  <Text color="error" bold>Question</Text>
+                  <Text wrap="wrap">{questionText(r.questions)}</Text>
+                </Box>
+              ) : null
+            })()}
+            {(() => {
               // the worker's last reply in full, read from its transcript by worker.py (no model call)
               const reply = list.find(x => x.name === who)?.reply
               return reply ? (
@@ -518,6 +562,7 @@ export const register: Register = on => {
               <Text color="warning">{SPIN[t % SPIN.length]} {count('busy')}</Text>
               <Text color="error">  ? {count('menu')}</Text>
               <Text color="success">  ✓ {count('idle')}</Text>
+              {runs > 0 && <Text color="suggestion">  ▶ {runs}</Text>}
             </Text>
             <Button key="web" label={webIsOn ? 'Stop web board' : 'Open web board'} hotkey="w" variant={webIsOn ? 'primary' : 'secondary'} onPress={toggleWeb}>
               {webIsOn ? 'Web ●' : 'Web ○'}
@@ -555,8 +600,8 @@ export const register: Register = on => {
               </Box>
               <Meta name="dispatch" />
               <Text wrap="truncate-end">
-                <Text color={meLook.color}>Now   </Text>
-                <Text>{self === 'waiting' ? 'waiting for your answer' : decisions.length ? decisionLine(decisions) : self === 'busy' ? 'relaying and writing up' : 'waiting for your next request'}</Text>
+                <Text color={jobs.length ? labelColor('Running') : meLook.color}>{jobs.length ? 'Running' : 'Now'}   </Text>
+                <Text>{dispatchNow(self, decisions, jobs)}</Text>
               </Text>
             </Box>
           </Box>

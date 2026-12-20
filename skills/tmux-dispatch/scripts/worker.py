@@ -22,7 +22,7 @@ Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the s
                                   not the screen. Only a pane the hook has not run in yet falls back to the screen.
   esc <t>                         interrupt what it is doing
   stop <t>                        leave Claude with /exit (refuses while busy or on a question)
-  watch <master folder> [--timeout S]  every worker in dispatch/board.json, local or SSH: return as soon as one has a new
+  watch <project folder> [--timeout S]  every worker in dispatch/board.json, local or SSH: return as soon as one has a new
                                   reply or a question -> {"name","state","by": dispatch|user,"task", summary | screen}
                                   what it already reported is kept in dispatch/watch.json; a worker seen for the first time
                                   only sets that baseline. Removed from board.json = no longer watched.
@@ -476,6 +476,8 @@ def watch(folder, timeout, every=20):
     if not os.path.exists(os.path.join(folder, "dispatch", "board.json")) and os.path.exists(os.path.join(folder, "docs", "dispatch", "board.json")):
         folder = os.path.join(folder, "docs")  # the ledger may live under docs/ (SKILL.md "Ledger folder")
     cfg, sp = os.path.join(folder, "dispatch", "board.json"), os.path.join(folder, "dispatch", "watch.json")
+    if not os.path.exists(cfg):  # a wrong folder would otherwise sleep silently for the whole timeout
+        out({"error": f"no board.json at {cfg}: give watch the project folder (the parent of dispatch/)"}, 1)
     try:
         seen = json.load(open(sp))
     except Exception:
@@ -596,8 +598,9 @@ sent = paste(t, f"[dispatch · {a.sender} · {stamp} · #{mid}]\n"
          "Stop and ask before anything that needs approval; dispatch relays the question to the user. "
          "If the user has something to decide, end with a choice question (AskUserQuestion, 2-4 options, one marked "
          "recommended) instead of asking in text (none for a plain report). "
-         "End your reply with a 'Summary:' of at most 3 lines, one short sentence each: what you did, the result, what the "
-         "user must decide (paths, hashes and sizes go in the body; the board shows it as Now). dispatch reads only that, "
+         "End your reply with a 'Summary:' of at most 3 lines, one short sentence each: what you did and the result only "
+         "(a decision goes in the choice question, not the summary; paths, hashes and sizes go in the body; the board shows "
+         "it as Now). dispatch reads only that, "
          "the user reads the rest on the board. "
          "If you leave something running that is not picked up on its own (a new tmux window, something started over ssh or "
          "docker exec, a system command like scp or rsync), put one line just above 'Summary:': "

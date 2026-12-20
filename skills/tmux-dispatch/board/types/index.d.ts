@@ -13,8 +13,13 @@ export type Row = {
   job?: { where: string; pid?: number; what: string; eta: string; alive: boolean | null }
   /** Claude idle while that job runs (or runs elsewhere): badge IDLE, Now labelled Running */
   running?: boolean
+  /** on a question screen (state menu): the questions and options the worker's state hook saw (AskUserQuestion input) */
+  questions?: Question[]
   checkedAt: number
 }
+
+/** One AskUserQuestion question, as the tool got it. */
+export type Question = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] }
 
 /** One ledger line. `from`: the worker whose result dispatch passed on, when it says so. */
 export type Entry = { time: string; who: string; kind: string; text: string; from: string }

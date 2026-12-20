@@ -42,5 +42,17 @@ assert "idle: ['Break'" in page and "menu: ['Need!'" in page and "busy: ['Workin
 open(state, "w").write(json.dumps({"rows": [], "decisions": ["survey model"]}))
 assert req("/api/state")[1]["decisions"] == ["survey model"]
 assert "data.decisions ?? []" in page and "(k === 'menu' ? decisions.length : 0)" in page
+# dispatch's open jobs come through board-state.json: Running label, Now line, running count
+open(state, "w").write(json.dumps({"rows": [], "jobs": ["fetching checkpoints · 15:40 · late?"]}))
+assert req("/api/state")[1]["jobs"] == ["fetching checkpoints · 15:40 · late?"]
+assert "data.jobs ?? []" in page and "running: jobs.length > 0" in page and "`${jobs.length} running · ${jobs.join('; ')}`" in page
+assert "cards.filter(c => c.running).length + jobs.length" in page
+# a Need! card shows the whole question and its options from the state hook, through board-state.json
+qs = [{"header": "Format", "question": "Which format?", "options": [{"label": "Existing CSV", "description": "one row per run"}]}]
+open(state, "w").write(json.dumps({"rows": [{"name": "lab-xray", "state": "menu", "questions": qs}]}))
+assert req("/api/state")[1]["rows"][0]["questions"] == qs
+assert "questions: r.questions" in page and "state === 'menu' && questions?.length" in page and "'Question'" in page
+qt = page[page.index("const questionText"):page.index("function card(")]
+assert "${j + 1}. ${o.label}" in qt and "${i + 1}/${qs.length}" in qt   # same text as the pane's questionText
 srv.shutdown()
 print("ALL PASS")

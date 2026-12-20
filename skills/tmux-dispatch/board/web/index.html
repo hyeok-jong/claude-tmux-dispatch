@@ -79,6 +79,7 @@
   .foot { display: flex; align-items: flex-start; gap: 12px; }
   details { flex: 1; min-width: 0; }
   summary { cursor: pointer; color: var(--accent); font-size: 13px; width: max-content; border-radius: var(--r-s); }
+  .reply.question { border-color: var(--waiting); }
   .reply { white-space: pre-wrap; font-size: 13px; line-height: 1.6; max-height: 420px; overflow: auto; margin-top: 8px;
     padding: 12px 14px; border-radius: var(--r-s); background: var(--sunk); border: 1px solid var(--line); }
 
@@ -158,7 +159,7 @@ setInterval(() => {
   tick = (tick + 1) % 1000
   for (const m of document.querySelectorAll('.mascot[data-state="busy"], .mascot[data-state="menu"]')) m.textContent = mascot(m.dataset.state, tick)
 }, 250)
-const KIND = { done: 'done', asked: 'asked', note: 'note', pending: 'asked', decided: 'done' }
+const KIND = { done: 'done', asked: 'asked', note: 'note', pending: 'asked', decided: 'done', job: 'asked', 'job done': 'done' }
 let data = null
 const openDetails = new Set()
 
@@ -178,11 +179,21 @@ function usedEl(u) {
   return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Claude account limit used (5-hour, weekly)' }, t)
 }
 
-function card({ name, n, state, running, now, reply, role, where, who, lead, usage }) {
+// a question screen: every question and option from the state hook, numbered as choose counts (register.tsx questionText)
+const questionText = qs => qs.map((q, i) => [
+  `${qs.length > 1 ? `${i + 1}/${qs.length} ` : ''}${q.header ? `${q.header} — ` : ''}${q.question}${q.multiSelect ? ' (several allowed)' : ''}`,
+  ...(q.options ?? []).map((o, j) => `  ${j + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`),
+].join('\n')).join('\n\n')
+
+function card({ name, n, state, running, now, reply, questions, role, where, who, lead, usage }) {
   const [label, cls] = LOOK[state] ?? LOOK.error
   // the badge is Claude's own state; the label adds its Still running job: Working · Running · Done
   const lines = [[state === 'busy' ? 'Working' : running ? 'Running' : 'Done', now || el('span', { class: 'empty' }, 'Nothing yet')]]
-  let det = null
+  let det = null, ask = null
+  if (state === 'menu' && questions?.length) {
+    ask = el('details', {}, el('summary', {}, 'Question'), el('div', { class: 'reply question' }, questionText(questions)))
+    ask.open = true  // the question is what the user came for
+  }
   if (reply) {
     det = el('details', {}, el('summary', {}, 'Last reply'), el('div', { class: 'reply' }, reply))
     if (openDetails.has(name)) det.open = true
@@ -198,7 +209,7 @@ function card({ name, n, state, running, now, reply, role, where, who, lead, usa
       el('div', { class: 'meta' }, role ? el('span', {}, role) : null, el('span', {}, where)),
       who || usage ? el('div', { class: 'who' }, who, who && usedEl(usage) ? ' · ' : '', usedEl(usage)) : null),
     el('dl', { class: 'lines' }, lines.flatMap(([k, v]) => [el('dt', { class: `l-${k.toLowerCase()}` }, k), el('dd', {}, v)])),
-    det ? el('div', { class: 'foot' }, det) : null))
+    ask || det ? el('div', { class: 'foot' }, ask, det) : null))
 }
 
 function render() {
@@ -217,21 +228,26 @@ function render() {
     const asked = lastOf(r.name, 'asked'), done = lastOf(r.name, 'done')
     const open = asked && (!done || entries.indexOf(asked) > entries.indexOf(done))
     const now = [open && asked.from && `${asked.from} →`, clean(r.activity)].filter(Boolean).join(' ')
-    return { name: r.name, n: r.n ?? i + 1, state, running: r.running, now, reply: r.reply, role: r.role,
+    return { name: r.name, n: r.n ?? i + 1, state, running: r.running, now, reply: r.reply, questions: r.questions, role: r.role,
       where: [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', info[r.name]?.project ?? w.project].filter(Boolean).join(' › '),
       who: whoLine(info[r.name]), lead: leads.has(r.name), usage: r.usage }
   })
   // dispatch's open decisions from the ledger, as the pane works them out (register.tsx openDecisions)
   const decisions = data.decisions ?? []
+  const jobs = data.jobs ?? []  // dispatch's open jobs, already "what · eta · late?" (register.tsx openJobs)
   const me = data.me === 'waiting' || decisions.length ? 'menu' : data.me === 'busy' ? 'busy' : 'idle'
-  const self = { name: 'dispatch', n: 0, state: me, role: 'Master',
-    now: data.me === 'waiting' ? 'waiting for your answer' : decisions.length ? `${decisions.length} pending · ${decisions.join('; ')}` : me === 'busy' ? 'relaying and writing up' : 'waiting for your next request',
+  const self = { name: 'dispatch', n: 0, state: me, role: 'Master', running: jobs.length > 0,
+    now: data.me === 'waiting' ? 'waiting for your answer'
+      : [decisions.length ? `${decisions.length} pending · ${decisions.join('; ')}` : '', jobs.length ? `${jobs.length} running · ${jobs.join('; ')}` : ''].filter(Boolean).join(' / ')
+        || (me === 'busy' ? 'relaying and writing up' : 'waiting for your next request'),
     where: ['this machine', info.dispatch?.project].filter(Boolean).join(' › '), who: whoLine(info.dispatch) }
 
   const count = k => cards.filter(c => c.state === k).length + (k === 'menu' ? decisions.length : 0)
+  const runs = cards.filter(c => c.running).length + jobs.length
   document.getElementById('counts').replaceChildren(
     el('span', {}, el('b', {}, count('busy')), ' working'), el('span', {}, el('b', {}, count('menu')), ' need'),
-    el('span', {}, el('b', {}, count('idle')), ' break'))
+    el('span', {}, el('b', {}, count('idle')), ' break'),
+    ...(runs ? [el('span', {}, el('b', {}, runs), ' running')] : []))
   const inGroup = new Set(groups.flatMap(g => g.workers))
   const blocks = [['', [self]], ...groups.map(g => [g.name, cards.filter(c => g.workers.includes(c.name))]),
     [groups.length ? 'Other' : '', cards.filter(c => !inGroup.has(c.name))]].filter(([, l]) => l.length)

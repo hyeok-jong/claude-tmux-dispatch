@@ -168,3 +168,35 @@ test("dispatch's pending lines stay open until a decided line names the same thi
   expect(decisionLine(openDecisions(list))).toBe('1 pending · survey model')
   expect(openDecisions(list.slice(0, 2))).toEqual(['when to release', 'survey model'])
 })
+
+import { openJobs, jobsLine, dispatchNow } from '../hooks/register'
+test("dispatch's job lines stay open until a job done names the same thing; several at once, late? each", () => {
+  const md = [
+    '- 2026-12-20 15:00 · dispatch · job: fetching checkpoints · 15:40',
+    '- 2026-12-20 15:01 · dispatch · job: copying data · 16:10',
+    '- 2026-12-20 15:02 · dispatch · job: finished one · 15:05',
+    '- 2026-12-20 15:05 · xray · note: job: not dispatch · 15:00',
+    '- 2026-12-20 15:06 · dispatch · job done: finished one',
+  ].join('\n')
+  const list = parseLog(md, ['xray', 'dispatch'])
+  expect(list.map(e => e.kind)).toEqual(['job', 'job', 'job', 'note', 'job done'])
+  const jobs = openJobs(list)
+  expect(jobs).toEqual([{ what: 'fetching checkpoints', eta: '15:40' }, { what: 'copying data', eta: '16:10' }])
+  const at = new Date(2026, 11, 20, 15, 50).getTime() // 15:50 local: the first is past its eta
+  expect(jobsLine(jobs, at)).toBe('2 running · fetching checkpoints · 15:40 · late?; copying data · 16:10')
+  expect(dispatchNow('idle', ['model'], jobs.slice(1), at)).toBe('1 pending · model / 1 running · copying data · 16:10')
+  expect(dispatchNow('waiting', ['model'], jobs, at)).toBe('waiting for your answer')
+  expect(dispatchNow('idle', [], [], at)).toBe('waiting for your next request')
+})
+
+import { questionText } from '../hooks/register'
+test('a Need! card shows every question and option from the state hook, numbered as choose counts', () => {
+  const qs = [
+    { header: 'Format', question: 'Which format should the results file use?', options: [{ label: 'Existing CSV (Recommended)', description: 'one row per run' }, { label: 'Wait for the other server' }] },
+    { header: 'Subsets', question: 'Which subsets should it cover?', multiSelect: true, options: [{ label: 'test' }, { label: 'all' }] },
+  ]
+  expect(questionText(qs)).toBe(
+    '1/2 Format — Which format should the results file use?\n  1. Existing CSV (Recommended) — one row per run\n  2. Wait for the other server\n\n' +
+    '2/2 Subsets — Which subsets should it cover? (several allowed)\n  1. test\n  2. all')
+  expect(questionText([{ question: 'Run it?', options: [{ label: 'Yes' }] }])).toBe('Run it?\n  1. Yes')   // one question: no 1/1
+})

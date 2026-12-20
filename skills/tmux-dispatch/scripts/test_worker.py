@@ -204,3 +204,12 @@ ns2["tm"] = lambda *x: "%8"
 assert ns2["hooked"]("p") is None                                                # no hook in that pane: screen guess
 print("ok hooked")
 
+
+
+# watch on a wrong folder ends at once with an error, not a silent day-long sleep
+import tempfile as _tf, time as _tw
+bad = os.path.join(_tf.mkdtemp(), "dispatch")
+t0 = _tw.time()
+r = subprocess.run([sys.executable, "-B", str(pathlib.Path(__file__).with_name("worker.py")), "watch", bad, "--timeout", "60"], capture_output=True, text=True, timeout=30)
+assert r.returncode != 0 and "board.json" in r.stdout and _tw.time() - t0 < 10, (r.returncode, r.stdout, r.stderr)
+print("ok watch bad folder")
