@@ -32,19 +32,20 @@ sequenceDiagram
   P->>T: 머리말 #id + 메시지 붙여 넣고 Enter
   P->>T: 입력 칸이 비었나? (아니면 Enter, 최대 3번)
   T->>C: 새 사용자 메시지
+  P-->>M: {"id","sent":true} (ask는 바로 돌아옴)
   C->>J: #id가 든 user 항목, 이어서 답
-  loop 2초마다
-    P->>J: #id 뒤의 새 줄 읽기
-    P->>T: capture-pane: 질문 화면인가?
+  Note over C: 훅이 일하는 중·질문·쉼과 차례 번호를 dispatch-state에 적음
+  loop watch, 20초마다
+    M->>P: board.json의 일꾼마다 status
   end
   opt 승인·선택 질문
-    P-->>M: {"state":"menu","screen":[…]}
+    P-->>M: watch: {"event":"menu","questions":[…]}
     M-->>U: 질문과 선택지를 그대로
     U->>M: "1"
-    M->>P: choose web:0.0 1, 그다음 wait --id
+    M->>P: choose web:0.0 1
   end
-  C->>J: turn_duration (차례 끝)
-  P-->>M: {"id","session_id","summary"}
+  C->>J: 차례 끝 (Stop 훅: done = turn)
+  P-->>M: watch: {"event":"end","by":"dispatch","id","summary"}
   M->>M: dispatch/log.md에 장부 한 줄
   M-->>U: "web: 끝, 커밋 06fc150, 테스트 4개 통과"
 ```
@@ -53,13 +54,15 @@ sequenceDiagram
 
 | 부분 | 도는 곳 | 하는 일 |
 |---|---|---|
-| `SKILL.md` | dispatch 대화 안 | dispatch Claude가 따르는 규칙: 일꾼 찾기, 보내기, 기다리기, 질문 전하기, 장부 쓰기 |
+| `SKILL.md` | dispatch 대화 안 | dispatch Claude가 따르는 규칙: 일꾼 찾기, 보내기, 지켜보기(watch), 질문 전하기, 장부 쓰기 |
+| `scripts/state_hook.py` | 일꾼 기계의 모든 Claude 훅 | 일꾼의 상태, 차례·질문 번호, 누가 시켰는지를 `~/.claude/dispatch-state/<창>.json`에 씀 |
+| `scripts/watch_check.py` | dispatch 대화의 Stop 훅 | 그 폴더에 `watch`가 안 돌면 dispatch가 차례를 끝내지 못하게 함 |
 | `scripts/worker.py` | **일꾼** 기계 (`ssh`, `docker exec`로 stdin에 실어 보냄) | 창과 기록 파일을 읽고, 메시지를 붙여 넣고, 키를 누름 |
 | `board/` (Claude Code mod) | 이 플러그인을 불러온 모든 Claude Code 대화 | dispatch에서는 현황판 칸. 모든 대화에서 그 계정의 한도 사용량을 `~/.claude/dispatch-usage`에 씀 |
 | `board/web/server.py` | dispatch 기계, `127.0.0.1:8787` | 브라우저 현황판 |
-| `dispatch/`(또는 `docs/dispatch/`) | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것) |
+| `dispatch/`(또는 `docs/dispatch/`) | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것), `watch.pid`(돌고 있는 watch 하나) |
 
-일꾼 기계에는 `tmux`, Python 3.8 이상, 로그인된 Claude Code가 있어야 하고, `install.sh`를 한 번 돌립니다(`--no-board`면 충분). `scripts/state_hook.py`가 `~/.claude/settings.json` 훅에 들어가, 일꾼 자신의 Claude가 일하는 중·질문(질문 내용 포함)·쉼을 `~/.claude/dispatch-state/<창>.json`에 적고 `worker.py`는 화면을 짐작하지 않고 그것을 읽습니다. docker 안이면 컨테이너 안에서 돌립니다. 훅이 없는 창은 화면을 봅니다.
+일꾼 기계에는 `tmux`, Python 3.8 이상, 로그인된 Claude Code가 있어야 하고, `install.sh`를 한 번 돌립니다(`--no-board`면 충분). `scripts/state_hook.py`가 `~/.claude/settings.json` 훅에 들어가, 일꾼 자신의 Claude가 일하는 중·질문(질문 내용 포함)·쉼을 `~/.claude/dispatch-state/<창>.json`에 적고 `worker.py`는 화면을 짐작하지 않고 그것을 읽습니다. 차례와 질문 번호(`turn`·`done`·`ask`), 누가 시켰는지(`by`·`id`: `ask`가 남긴 `<창>.sent` 파일을 그 요청이 들어갈 때 훅이 가져감)도 적습니다. docker 안이면 컨테이너 안에서 돌립니다. 훅이 없는 창은 `unknown`(현황판 NO HOOK)입니다.
 
 ### 메시지 보내기 (`ask`)
 
@@ -74,13 +77,23 @@ sequenceDiagram
    ```
 
    일꾼은 입력 칸에 들어온 글을 사용자의 말로 받으므로, 머리말이 실제로 누가 시키는지 알려 줍니다. `#701909d3`은 기록 파일에서 바로 이 메시지를 찾기 위한 무작위 번호입니다.
-4. **Enter가 먹었나?** 느린 원격 창에서는 긴 붙여 넣기가 Enter를 삼키기도 합니다. `worker.py`는 입력 칸(마지막 두 `───` 줄 사이)을 보고 최대 3번 더 Enter를 누릅니다. 돌고 있는 차례 뒤 대기열에 들어간 메시지는 칸에 `Press up to edit queued messages`만 남기는데, 이것은 보낸 것으로 칩니다. 그래도 글이 남아 있으면 `ask`는 `"sent": false`를 돌려줍니다.
+4. **Enter가 먹었나?** 느린 원격 창에서는 긴 붙여 넣기가 Enter를 삼키기도 합니다. `worker.py`는 입력 칸(마지막 두 `───` 줄 사이)을 보고 최대 3번 더 Enter를 누릅니다. 돌고 있는 차례 뒤 대기열에 들어간 메시지는 칸에 `Press up to edit queued messages`만 남기는데, 이것은 보낸 것으로 칩니다. 그보다 먼저 일꾼 훅이 `.sent` 파일을 가져갔는지(요청이 들어갔다는 뜻)를 봅니다. 그래도 글이 남아 있으면 `ask`는 `"sent": false`를 돌려주고, 아니면 답을 기다리지 않고 바로 `{"id","sent":true}`를 돌려줍니다.
 
 ![일꾼의 창: 머리말, 맡긴 일, 승인 질문](images/worker-question.png)
 
-### 답 읽기 (`wait`)
+### 소식 받기 (`watch`)
 
-Claude Code는 모든 대화를 `~/.claude/projects/<폴더>/<세션 id>.jsonl`에 씁니다. `<폴더>`는 작업 폴더 경로에서 영숫자가 아닌 글자를 모두 `-`로 바꾼 것입니다. `worker.py`는 창의 폴더(`#{pane_current_path}`)로 그 기록 폴더를 찾고, `#701909d3`이 든 기록 파일을 그 줄부터 2초마다 읽습니다.
+`ask`와 `choose`는 넣기만 합니다. 돌아오는 소식은 누가 시켰든(dispatch, 일꾼 창에 직접 입력한 나, 스스로 깨어난 일꾼) dispatch 폴더마다 **하나뿐인** `watch`로 옵니다.
+
+```bash
+python3 worker.py watch ~/dispatch-home --timeout 86400     # dispatch가 백그라운드로 돌림
+```
+
+20초마다 `dispatch/board.json`의 일꾼마다(ssh·docker 너머도) `status`를 보고, 첫 소식을 JSON 하나로 돌려줍니다: `event: "end"`(차례 끝. `by`는 `dispatch`(`ask`의 `id`와 함께)·`user`·`self`, 그리고 `summary`), `event: "menu"`(질문. `questions`), `event: "job"`(알렸던 Still running 작업이 멈춤), `event: "codex"`(일꾼이 띄운 Codex 작업이 끝남). 답 글을 비교하지 않고 훅의 차례·질문 번호로 판단하므로 끝과 질문은 정확히 한 번씩 알립니다. 알린 것은 `dispatch/watch.json`에 남습니다. Claude 자신의 백그라운드 셸이 남아 있어도 차례가 끝나면 바로 알립니다(`bg`·`shells`가 붙음). 폴더마다 watch는 하나만 돕니다(`dispatch/watch.pid`, 두 번째는 `{"already": pid}`). 꺼져 있으면 Stop 훅 `watch_check.py`가 dispatch에게 다시 켜게 합니다. dispatch는 알림을 처리할 때마다 다시 켭니다.
+
+### 답 읽기 (`wait`, 손으로)
+
+`wait`는 키보드 앞의 사람이 쓰는 명령이고, dispatch는 `watch`를 씁니다. Claude Code는 모든 대화를 `~/.claude/projects/<폴더>/<세션 id>.jsonl`에 씁니다. `<폴더>`는 작업 폴더 경로에서 영숫자가 아닌 글자를 모두 `-`로 바꾼 것입니다. `worker.py`는 창의 폴더(`#{pane_current_path}`)로 그 기록 폴더를 찾고, `#701909d3`이 든 기록 파일을 그 줄부터 2초마다 읽습니다.
 
 - id가 든 `user` 항목(돌던 차례에 합쳐졌으면 `attachment` 항목)이 나와야 메시지가 **읽힌** 것으로 칩니다. 메시지가 대기열에 들어갈 때 이미 돌던 차례는 그 답이 아닙니다.
 - `assistant` 항목을 메시지 id별로 모으고, 글이 있는 마지막 것이 답입니다.
@@ -92,7 +105,7 @@ Claude Code는 모든 대화를 `~/.claude/projects/<폴더>/<세션 id>.jsonl`�
   ```
 
   `summary`는 답의 마지막 `Summary:`부터 끝까지(없으면 마지막 600자)입니다. `--full`이면 답 전체를 `result`로 줍니다.
-- 읽는 사이사이 화면을 봅니다. 질문이 뜨면 바로 종료 코드 3으로 돌아옵니다.
+- 읽는 사이사이 상태를 봅니다. 질문이 뜨면 바로 종료 코드 3으로 돌아옵니다.
 
   ```json
   {"id": "701909d3", "state": "menu", "screen": ["…", "Do you want to proceed?", "❯ 1. Yes", "  2. Yes, and don't ask again for: python3 test_app.py", "  3. Yes, and switch to auto mode", "  4. No"]}
@@ -106,15 +119,13 @@ Claude Code는 모든 대화를 `~/.claude/projects/<폴더>/<세션 id>.jsonl`�
 
 ### 화면 읽기 (`status`)
 
-| 상태 | 알아보는 법 |
+| 상태 | 어디서 오나 |
 |---|---|
-| `menu` | 번호 줄 `❯ 1.`과 `esc to cancel` 또는 `Do you want`. 또는 번호 없는 목록(폴더 신뢰, 계정 전환): `enter to confirm` 바로 위의 `❯` 줄과, 같은 들여쓰기의 다른 선택지 |
-| `busy` | `esc to interrupt`, 또는 `… (12s` 같은 진행 줄 |
-| `idle` | 둘 다 아님 |
+| `busy` · `menu` · `idle` | 일꾼의 상태 훅(`~/.claude/dispatch-state/<창>.json`). Esc는 훅을 부르지 않으므로, 훅 시각 뒤 기록 파일에 중단 줄이 있으면 쉼 |
+| `menu`(대화 시작 전) | 폴더 신뢰·계정 화면은 화면에서 읽음: `enter to confirm` 바로 위의 `❯` 줄과, 같은 들여쓰기의 다른 선택지 |
+| `unknown` | 그 창의 상태 파일이 없음: 그 기계에서 `install.sh` |
 
-`status`는 기록 파일 끝에서(모델 호출 없이) 일꾼이 지금 하는 일도 돌려줍니다: `task`(마지막으로 입력된 요청의 첫 줄, 머리말 제외), `step`(마지막 도구 실행, 예: `Bash: run the tests`), `reply`(마지막 답), `bg`(화면 아래 "N shells": 아직 도는 백그라운드 명령), `stalled`(백그라운드 셸이 30분 넘게 프로세스 트리 전체 CPU 1% 미만 — 끝나지 않는 대기 루프인 경우가 많음), `usage`.
-
-Claude Code가 업데이트로 이 화면 글귀를 바꾸면 `worker.py`의 `state()` 한 곳만 고치면 됩니다.
+`status`는 기록 파일 끝에서(모델 호출 없이) 일꾼이 지금 하는 일도 돌려줍니다: `task`(마지막으로 입력된 요청의 첫 줄, 머리말 제외), `step`(마지막 도구 실행, 예: `Bash: run the tests`), `reply`(마지막 답), `bg`·`shells`(창 아래에서 아직 도는 Claude 자신의 백그라운드 셸, 프로세스 트리에서: 셸마다 `[{min, cpu}]`), `stalled`(백그라운드 셸이 30분 넘게 프로세스 트리 전체 CPU 1% 미만 — 끝나지 않는 대기 루프인 경우가 많음), `usage`, `job`(아래), `codex`·`codex_usage`(이 대화가 띄운 Codex 작업은 Codex 플러그인의 작업 기록에서, Codex 한도는 `~/.codex/sessions`에서. README 참고).
 
 ### 질문에 답하기 (`choose`)
 
@@ -273,13 +284,13 @@ dispatch 대화에 입력합니다(한국어로 써도 됩니다).
 
 ![dispatch가 두 일을 보내고, 두 카드가 WORKING으로 바뀜](images/master-working.png)
 
-1. dispatch가 두 창을 `status`로 보고, 어디에 무엇을 보내는지 한 줄로 알린 뒤 `ask` 두 개를 백그라운드로 돌립니다.
-2. web 일꾼이 테스트를 돌리려 하자 승인 질문이 뜹니다(기본 권한 모드). `ask`가 `state: menu`로 돌아오고, dispatch가 질문을 보여 줍니다.
+1. dispatch가 두 창을 `status`로 보고, 어디에 무엇을 보내는지 한 줄로 알린 뒤 `ask` 두 개(각각 바로 돌아옴)를 보내고 `watch` 하나를 켜 둡니다.
+2. web 일꾼이 테스트를 돌리려 하자 승인 질문이 뜹니다(기본 권한 모드). `watch`가 `event: menu`를 돌려주고, dispatch가 질문을 보여 줍니다.
 
 ![dispatch가 일꾼의 질문을 전하고, 현황판에 두 일꾼이 Need!](images/master-relays-question.png)
 
-3. `1`이라고 답하면 dispatch가 `choose web:0.0 1`, 이어서 `wait web:0.0 --id 701909d3`을 돌립니다. 그 뒤의 질문(파일 수정, 커밋)도 같은 길로 옵니다.
-4. trainer는 `train.py`를 백그라운드로 돌리고 끝나면 확인하겠다고 답했습니다. 그 차례는 끝났으므로 dispatch는 `wait train:0.0`(id 없이)을 걸어, 학습이 끝나 trainer가 새로 쓰는 차례의 답을 받습니다. 기다리기 전에 학습이 먼저 끝나면 그 답은 놓치니, 그때는 `status`의 답을 봅니다.
+3. `1`이라고 답하면 dispatch가 `choose web:0.0 1`을 돌리고 `watch`를 다시 켭니다. 그 뒤의 질문(파일 수정, 커밋)도 같은 길로 옵니다.
+4. trainer는 `train.py`를 백그라운드로 돌리고 끝나면 확인하겠다고 답했습니다. 그 차례는 끝났고(`watch`가 알림), 학습이 끝나면 trainer가 깨어나 새 차례를 쓰며 `watch`가 그것을 `by: self`로 알립니다.
 
 ![trainer의 창: 백그라운드 실행이 끝나고 Summary와 함께 val_acc를 보고](images/worker-trainer.png)
 
@@ -412,7 +423,7 @@ docker exec -it eval-box tmux new -s eval -c /workspace/eval-suite 'claude'
 
 ### 오래 걸리는 일 (학습, 배포, 큰 빌드)
 
-Claude Code의 명령 하나는 10분쯤에서 끊깁니다. 일꾼에게 긴 명령은 백그라운드로 돌리고 끝나면 확인하라고 같이 적습니다("백그라운드로 돌리고 끝나면 결과 알려 줘"). 답이 "백그라운드로 시작했고 끝나면 확인하겠다"로 오면 그 차례는 끝난 것입니다. dispatch가 `wait <창>`(id 없이)을 백그라운드로 걸어 두고, 일꾼이 깨어나 쓰는 답을 받습니다. 셸이 살아 있는 동안 현황판에는 WORKING(`1 running in background`)으로 보입니다.
+Claude Code의 명령 하나는 10분쯤에서 끊깁니다. 일꾼에게 긴 명령은 백그라운드로 돌리고 끝나면 확인하라고 같이 적습니다("백그라운드로 돌리고 끝나면 결과 알려 줘"). 답이 "백그라운드로 시작했고 끝나면 확인하겠다"로 오면 그 차례는 끝난 것입니다. 일꾼이 깨어나 쓰는 차례는 `watch`가 `by: self`로 알립니다. Claude 자신의 백그라운드 셸이 살아 있는 동안 현황판에는 WORKING과 `└ Shells 1 · 12 min · CPU 85%` 줄이 보입니다.
 
 ### 일꾼 사이에 결과 옮기기
 
@@ -494,14 +505,14 @@ dispatch 폴더의 `dispatch/board-state.json`(웹 현황판이 보여 주는 �
 **`ask`가 `"sent": false`를 돌려줌**
 글이 일꾼 입력 칸에 남았습니다(Enter가 삼켜졌거나 그 위로 창이 떴음). `worker.py screen <창>`으로 보고, 들어가서 Enter나 `Ctrl-u`로 정리한 뒤 다시 보내세요.
 
-**일꾼은 분명히 끝났는데 `wait`가 계속 기다림**
-id 없는 `wait`는 기다리기 *시작한 뒤에* 끝나는 차례만 받습니다. 시험 중에 일꾼이 백그라운드 일을 dispatch가 기다리기 몇 초 전에 끝내서, 기다림이 시간 초과까지 간 일이 있었습니다. `status`로 보세요(`reply`에 마지막 답이 있습니다). `ask` 뒤에는 늘 돌려받은 id로 기다리세요. 메시지 자체가 안 들어갔다면 `status` 화면의 입력 칸에 글이 남아 있으니, 거기서 Enter를 누르거나 다시 보내세요.
+**일꾼이 끝났는데 dispatch가 알림을 못 받음**
+dispatch 폴더에 watch가 도는지(`dispatch/watch.pid`), 일꾼 기계에 상태 훅이 있는지(없으면 `status`가 `unknown`, 그 기계에서 `install.sh`) 보세요. watch가 꺼진 동안 끝난 일은 다음 watch가 켜질 때 한 번 알립니다. 메시지 자체가 안 들어갔다면 `status` 화면의 입력 칸에 글이 남아 있으니, 거기서 Enter를 누르거나 다시 보내세요.
 
 **일꾼 입력 칸의 회색 글**
 Claude Code가 보여 주는 입력 제안이지 메시지가 아닙니다. `worker.py`는 붙여 넣기가 들어갔는지 볼 때 흐린 글을 무시합니다.
 
 **`{"error": "a question is waiting on screen; answer it with choose first"}`**
-의도된 동작입니다. `choose`로 답하고(dispatch가 먼저 나에게 묻습니다) 같은 id로 `wait`하세요.
+의도된 동작입니다. `choose`로 답하면(dispatch가 먼저 나에게 묻습니다) 끝은 `watch`로 옵니다.
 
 **일꾼이 `stuck? · 1 background shell(s) 369m with no CPU`와 함께 Need!**
 백그라운드 명령이 30분 넘게 아무것도 안 하고 있습니다. 조건이 끝내 참이 되지 않는 대기 루프인 경우가 많습니다(예: 자기 자신을 찾는 `pgrep -f`). 무엇을 기다리는지 일꾼에게 묻거나 `esc`로 멈추세요.
@@ -513,7 +524,7 @@ Claude Code가 보여 주는 입력 제안이지 메시지가 아닙니다. `wor
 그 일꾼 기계에서도 현황판 플러그인이 불려야 합니다(그것이 `~/.claude/dispatch-usage`를 씀). 또 구독 요금제 계정이어야 합니다. API 키 대화는 한도 값을 주지 않습니다.
 
 **같은 폴더에 일꾼이 둘이면 답이 섞이나?**
-아닙니다. `wait`는 자기 메시지 id가 든 기록 파일만 따라갑니다.
+아닙니다. 창마다 상태 파일과 기록 파일이 따로 있고, `watch`는 일꾼마다 끝을 따로 알립니다.
 
 **일꾼 창에 내가 직접 입력해도 되나?**
 됩니다. 내 대화입니다. 다만 dispatch가 붙여 넣는 순간에는 피하세요. 두 글이 섞입니다.
@@ -525,7 +536,7 @@ Claude Code가 보여 주는 입력 제안이지 메시지가 아닙니다. `wor
 각 일꾼은 그 기계(또는 컨테이너)에 로그인된 계정으로 돕니다. dispatch는 3줄 요약만 읽어서 자기 사용량이 적습니다.
 
 **Codex, Gemini 같은 다른 에이전트도 일꾼이 되나?**
-아니요. `worker.py`는 Claude Code의 화면과 기록 파일 형식을 읽습니다.
+일꾼으로는 아니요. `worker.py`는 Claude Code의 화면과 기록 파일 형식을 읽습니다. 다만 일꾼 Claude가 Claude Code용 Codex 플러그인으로 Codex를 쓰면, 현황판이 그 일꾼 카드 안에 Codex 작업을 보이고 `watch`가 끝을 알립니다. dispatch는 그때도 일꾼 Claude하고만 말합니다.
 
 **대화 전문은 어디 있나?**
 각 일꾼 기계의 `~/.claude/projects/…/<세션 id>.jsonl`, 여느 Claude Code 대화와 같습니다. 장부에는 요약과 세션 id가 남습니다.

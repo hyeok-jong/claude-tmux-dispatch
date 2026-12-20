@@ -3,29 +3,33 @@
 Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the script goes on stdin:
   ssh host "python3 - <cmd> <tmux-target> [options]" < worker.py      (docker: ... docker exec -i box python3 - ...)
 
-  status <t>                      {"state": idle|busy|menu, "screen": [...], "task", "step", "reply", "bg", "stalled", "usage", "job"}
-                                  menu = a permission or choice question is up, bg = background shells still running,
+  status <t>                      {"state": idle|busy|menu|unknown, "screen": [...], "task", "step", "reply", "bg", "shells", "stalled", "usage", "job", "codex", "codex_usage"}
+                                  menu = a permission or choice question is up, bg = background shells still running (shells: [{min, cpu}] each),
                                   stalled = why they look stuck (else ""), usage = account 5h/week limit % (see usage()),
                                   job = the last reply's "Still running: pid=…" line with alive, else a process left running
                                   from this conversation (found by CLAUDE_CODE_SESSION_ID, "auto": true), else {}
+                                  codex = Codex runs this conversation started (codex-plugin-cc job records): [{id, kind, title, since,
+                                  state: running|done (ended < 10 min ago)}]; codex_usage = Codex account limits (~/.codex/sessions)
                                   task/step/reply: last request, last tool call and last reply text, read from the transcript
   screen <t> [--lines N]          the last N screen lines as text
-  ask <t> --from "<machine · project>" [--b64 MSG | stdin] [--timeout S] [--no-wait]
-                                  paste the message and wait for the reply -> {"id","session_id","summary","chars"} (--full: "result")
-                                  a question comes up while waiting -> {"id","state":"menu","screen":[...]}  (answer, then `wait`)
-  wait <t> [--id ID] [--timeout S]  keep waiting for the reply to message ID; without --id, for the next turn that ends
+  ask <t> --from "<machine · project>" [--b64 MSG | stdin]
+                                  paste the message and return -> {"id","sent":true}; its end and any question reach master
+                                  through watch. --no-wait is accepted and does nothing.
+  wait <t> [--id ID] [--timeout S]  for a person at the keyboard: wait for the reply to message ID (without --id, the next turn)
   choose <t> N [--b64 TEXT]       answer the question on screen with option N (TEXT: typed after it, for "type something else")
                                   a list without numbers (the folder-trust question): N counts its lines from the top
   choose <t> --each 1,2           a form of several questions (tabs): one number per question, then Submit; answered = hook saw it
   (state)                         state_hook.py, put on every machine by install.sh: the worker's own Claude writes
-                                  busy/menu(+questions)/idle to ~/.claude/dispatch-state/<pane>.json; every command reads that,
-                                  not the screen. Only a pane the hook has not run in yet falls back to the screen.
+                                  busy/menu(+questions)/idle, turn/done/ask numbers and by/id to ~/.claude/dispatch-state/<pane>.json;
+                                  every command reads that, not the screen. A pane without it is "unknown".
   esc <t>                         interrupt what it is doing
   stop <t>                        leave Claude with /exit (refuses while busy or on a question)
-  watch <project folder> [--timeout S]  every worker in dispatch/board.json, local or SSH: return as soon as one has a new
-                                  reply or a question -> {"name","state","by": dispatch|user,"task", summary | screen}
-                                  what it already reported is kept in dispatch/watch.json; a worker seen for the first time
-                                  only sets that baseline. Removed from board.json = no longer watched.
+  watch <project folder> [--timeout S]  every worker in dispatch/board.json, local or SSH: return as soon as one ends a
+                                  turn, puts up a question or its Still running job stops -> {"name","event": end|menu|job,"by": dispatch|user|self,
+                                  "id","task", summary | questions+screen, "job"}; event "codex" = a Codex run it started ended
+                                  ("codex_done": titles; its result: /codex:result in that worker). The numbers already told are kept per worker in
+                                  dispatch/watch.json; a worker seen for the first time only sets that baseline. One per project
+                                  (dispatch/watch.pid; a second one returns {"already": pid}). Removed from board.json = not watched.
 
 `ask` never presses Enter on a question: with a menu up it refuses and returns the screen, so nothing gets approved by accident.
 """
@@ -146,7 +150,7 @@ def hooked(t):
     except (OSError, ValueError):
         return None
     if h.get("state") in ("menu", "busy") and interrupted_after(t, h.get("at", 0)):
-        h["state"] = "idle"
+        h.update(state="idle", done=h.get("turn"), interrupted=True)  # Esc ended that turn: no Stop hook comes for it, nor a reply
     return h
 
 
@@ -174,22 +178,32 @@ def state(t):
     if plain_options(s):  # folder trust / account screens come before the session and its hooks
         return "menu", s
     h = hooked(t)
-    if h:
-        # shortcut: a Claude that crashes mid-turn stays "busy" here (no Stop hook); upgrade if a worker is ever seen so
-        return h["state"], s
-    if any(MENU.match(l) for l in s) and any("esc to cancel" in l or "Do you want" in l for l in s):
-        return "menu", s
-    if plain_options(s):
-        return "menu", s
-    if any("esc to interrupt" in l or re.search(r"… \(\d+", l) for l in s):
-        return "busy", s
-    return "idle", s
+    # no screen guess: a pane without the hook is "unknown" until install.sh puts it there
+    # shortcut: a Claude that crashes mid-turn stays "busy" here (no Stop hook); upgrade if a worker is ever seen so
+    return (h["state"], s) if h else ("unknown", s)
 
 
-def bg(s):
-    """Background shells still running, from the footer ("· 1 shell ·"): idle at the prompt but not done."""
-    m = next((re.search(r"\b(\d+) shells?\b", l) for l in reversed(s[-4:]) if re.search(r"\b\d+ shells?\b", l)), None)
-    return int(m.group(1)) if m else 0
+def shells(rows, root):
+    """Claude's own shells still running under the pane (its Bash wrappers source shell-snapshots): idle at the prompt
+    but not done. From the process tree, not the screen footer."""
+    kids = {}
+    for r in rows:
+        kids.setdefault(r[1], []).append(r)
+
+    def tree(pid):
+        return [r for k in kids.get(pid, []) for r in [k, *tree(k[0])]]
+
+    sh = [r for r in tree(root) if "shell-snapshots" in r[4]]
+    # -> [{"min": age in minutes, "cpu": % with everything under it}] for each top shell
+    return [{"min": r[3] // 60, "cpu": round(r[2] + sum(c[2] for c in tree(r[0])), 1)}
+            for r in sh if not any(r[1] == o[0] for o in sh)]
+
+
+def bg(t):
+    try:
+        return shells(ps_rows(), int(tm("display", "-p", "-t", t, "#{pane_pid}").strip()))
+    except Exception:
+        return []
 
 
 def secs(etime):
@@ -254,7 +268,85 @@ def detached(sid, root, rows):
     else:
         ps = subprocess.run(["ps", "-E", "-ww", "-eo", "pid=,command="], capture_output=True, text=True).stdout
         env = {int(l.split(None, 1)[0]) for l in ps.splitlines() if re.search(re.escape(tag) + r"(\s|$)", l)}
-    return [(r[0], r[4]) for r in rows if r[0] in env and r[0] not in under]
+    # a hook's own detached helper (e.g. a backup helper started at Stop) is not a job: it showed up as one right after
+    # each turn and, once it ended, woke master a second time for a reply already told
+    # Codex runs (codex-plugin-cc's detached task worker, its app-server broker) are shown by codex(), not as a job
+    return [(r[0], r[4]) for r in rows if r[0] in env and r[0] not in under
+            and not re.search(r"/\.claude/\S*hooks/|openai-codex|codex-companion|app-server-broker|codex app-server|/\.codex/packages/", r[4])]
+
+
+CODEX_STATE = os.path.expanduser("~/.claude/plugins/data/codex-openai-codex/state")
+
+
+def iso_secs(v):
+    try:
+        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def codex(sid, now=None):
+    """Codex runs this worker's Claude started, from codex-plugin-cc's own job records (state/<folder>-<hash>/state.json;
+    sessionId there is the Claude session id its SessionStart hook passes on). No model call.
+    -> [{"id","kind": coding|review,"title","since","ended","state": running|done,"write"}]: queued/running with its
+    pid alive, and ended less than 10 min ago (done: the card keeps it a moment, then drops it)."""
+    now, found = now or time.time(), []
+    for f in glob.glob(CODEX_STATE + "/*/state.json") if sid else []:
+        try:
+            jobs = json.load(open(f)).get("jobs") or []
+        except (OSError, ValueError):
+            continue
+        for j in jobs:
+            if j.get("sessionId") != sid:
+                continue
+            alive = j.get("status") in ("queued", "running")
+            if alive and j.get("pid"):
+                try:
+                    os.kill(int(j["pid"]), 0)
+                except PermissionError:
+                    pass
+                except (OSError, ValueError, OverflowError):
+                    alive = False  # its process is gone: a run cut off without a final record
+            ended = None if alive else iso_secs(j.get("completedAt") or j.get("updatedAt") or "")
+            if not alive and not (ended and now - ended < 600):
+                continue
+            found.append({"id": j.get("id"), "kind": "coding" if j.get("kind") == "task" else "review",
+                          # title is generic ("Codex Task"); summary says what
+                          "title": (j.get("summary") or j.get("title") or "")[:80], "state": "running" if alive else "done",
+                          "since": j.get("startedAt") or j.get("createdAt"), "ended": j.get("completedAt") or j.get("updatedAt") if not alive else None,
+                          "write": bool(j.get("write"))})
+    return found
+
+
+CODEX_WINDOWS = {300: "5h", 10080: "Week", 43200: "30d"}
+
+
+def codex_usage(now=None):
+    """Codex account limits as Codex itself last saw them: the newest ~/.codex/sessions/**/rollout-*.jsonl, its last
+    rate_limits (primary/secondary: used_percent, window_minutes, resets_at). No model call.
+    -> [{"name": 5h|Week|30d|…, "pct", "reset"}]; a window past its reset is dropped (stale)."""
+    now = now or time.time()
+    files = sorted(glob.glob(os.path.expanduser("~/.codex/sessions/**/rollout-*.jsonl"), recursive=True), key=os.path.getmtime)
+    for path in reversed(files[-3:]):
+        with open(path, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(path) - 500_000))
+            data = fh.read().decode(errors="replace")
+        m = list(re.finditer(r'"rate_limits":\s*', data))
+        if not m:
+            continue
+        try:
+            rl = json.JSONDecoder().raw_decode(data, m[-1].end())[0] or {}
+        except ValueError:
+            continue
+        out_ = []
+        for w in (rl.get("primary"), rl.get("secondary")):
+            if not w or w.get("used_percent") is None or (w.get("resets_at") or now + 1) <= now:
+                continue
+            m = int(w.get("window_minutes") or 0)
+            name = CODEX_WINDOWS.get(m) or (f"{m // 60}h" if m < 1440 else f"{m // 1440}d")
+            out_.append({"name": name, "pct": round(w["used_percent"]), "reset": w.get("resets_at")})
+        return out_
+    return []
 
 
 def ps_rows():
@@ -281,7 +373,10 @@ def jobs(t, reply, sid):
 
 def must_be_claude(t):
     # tmux names the pane after the binary; a native install can show a version number, so check the processes too.
-    cmd, pid = tm("display", "-p", "-t", t, "#{pane_current_command} #{pane_pid}").split()
+    try:
+        cmd, pid = tm("display", "-p", "-t", t, "#{pane_current_command} #{pane_pid}").split()
+    except (ValueError, subprocess.CalledProcessError):  # a pane not on this machine died with a ValueError
+        out({"error": f"no such pane: {t} (check with tmux list-panes -a)"}, 2)
     if "claude" in cmd:
         return
     ps = subprocess.run(["ps", "-ax", "-o", "pid=,ppid=,command="], capture_output=True, text=True).stdout
@@ -306,7 +401,11 @@ def pending_input(t):
     return bool(box) and box != "Press up to edit queued messages"
 
 
-def paste(t, text, verify=True):
+def sent_file(t):
+    return os.path.join(STATE_DIR, tm("display", "-p", "-t", t, "#{pane_id}").strip().lstrip("%") + ".sent")
+
+
+def paste(t, text, verify=True, sent=None):
     """Paste and press Enter. A slow remote pane can swallow the Enter into the paste,
     so check the input box emptied and press again, up to 3 times. Returns False if the text is still there."""
     buf = f"dispatch-{os.getpid()}"  # one buffer per call: parallel asks sharing one buffer lost a paste
@@ -318,7 +417,9 @@ def paste(t, text, verify=True):
         return True
     for _ in range(3):
         time.sleep(1.5)
-        if not pending_input(t):
+        if sent and not os.path.exists(sent):  # the worker's hook took it: the request went in
+            return True
+        if not pending_input(t):  # the screen still tells a queued message (no hook until it is read) and why it failed
             return True
         tm("send-keys", "-t", t, "Enter")
     time.sleep(1.5)
@@ -342,7 +443,7 @@ def doing(t):
         with open(path, "rb") as fh:
             fh.seek(start)
             lines = fh.read().splitlines()
-        task = step = reply = by = ""
+        task = step = reply = ""
         rid = None
         for ln in lines:
             try:
@@ -350,15 +451,12 @@ def doing(t):
             except ValueError:
                 continue
             c = (e.get("message") or {}).get("content")
-            if e.get("type") == "user" and not e.get("isMeta"):
+            if e.get("type") == "user" and not e.get("isMeta") and not e.get("isCompactSummary"):  # the compaction summary is no request
                 txt = c if isinstance(c, str) else "\n".join(x.get("text", "") for x in c or [] if x.get("type") == "text")
                 # skip tool results, slash-command echoes and the dispatch header lines
-                body = [l.strip() for l in txt.splitlines() if l.strip() and not l.startswith(("[dispatch ·", "(Sent by a dispatch Claude", "<"))]
+                body = [l.strip() for l in txt.splitlines() if l.strip() and not l.strip().startswith(("[dispatch ·", "(Sent by a dispatch Claude", "<"))]
                 if body:
                     task, step = body[0], ""
-                    by = "dispatch" if any(l.startswith("[dispatch ·") for l in txt.splitlines()) else "user"
-                elif task and "<task-notification>" in txt:
-                    by = "self"  # woke on its own background job: no ask/wait is waiting for this turn, so watch reports it
             elif e.get("type") == "assistant":
                 said = "\n".join(x["text"] for x in c or [] if x.get("type") == "text")
                 if said:  # the last message that has text is the reply; one message can span several entries
@@ -372,7 +470,7 @@ def doing(t):
                         step = f"{x.get('name')}: {d}".strip()
         if task or start == 0:
             break
-    return {"task": task[:200], "step": step[:200], "reply": reply[-20_000:], "by": by, "sid": os.path.basename(path)[:-6]}
+    return {"task": task[:200], "step": step[:200], "reply": reply[-20_000:], "sid": os.path.basename(path)[:-6]}
 
 
 def wait(t, mid, timeout, since):
@@ -432,28 +530,39 @@ def wait(t, mid, timeout, since):
     out({"id": mid, "timeout": True, "state": state(t)[0], "screen": screen(t, 15)}, 1)
 
 
-def fresh(prev, d):
-    """Does this status hold something the master has not been told? -> (fire, signature to keep).
-    Busy, or idle with background shells or a Still running job not known to be over (alive or unchecked), is still working:
-    nothing to tell, keep the old signature.
-    No old signature (first sight) only records the baseline."""
+def news(seen, d):
+    """What in this status the master has not been told -> (event or None, what to keep in watch.json). Numbers from the
+    worker's hook, not reply text: "end" once per finished turn (done), "menu" once per question (ask), "job" once when
+    a Still running job the master was told of stops running. seen None = first sight: only the baseline.
+    A turn is told as soon as it ends, even with Claude's own shells still running (they go along as bg/shells): a stuck
+    shell once kept a finished reply from the master for 20 min. If they later wake the worker, that turn is told too."""
+    reply = d.get("reply") or ""
+    # shortcut: a machine whose hook has no numbers yet (older install) is compared by reply/screen text; drop once all updated
+    done = d.get("done", "r:%d:%s" % (len(reply), reply[-200:]))
+    ask = d.get("ask", "q:" + json.dumps(d.get("questions") or (d.get("screen") or [])[-8:], ensure_ascii=False))
     j = d.get("job") or {}
-    if d.get("state") == "idle" and j and j.get("alive") is not False:  # a job runs: remember it, so its end fires once
-        return False, "job:" + j.get("where", "")
-    st = "busy" if d.get("state") == "idle" and d.get("bg") else d.get("state")
-    if st == "menu":
-        sig = "menu:" + (json.dumps(d["questions"], ensure_ascii=False) if d.get("questions") else "\n".join(d.get("screen", [])[-8:]))
-    elif st == "idle" and d.get("reply"):
-        sig = "idle:%d:%s" % (len(d["reply"]), d["reply"][-200:])
-    else:
-        return False, "" if prev is None else prev  # "" = seen with nothing to tell, so its first reply still counts
-    if st == "idle" and (j or (prev or "").startswith("job:")):  # its outside job ended: tell the master once even for
-        sig += ":job"                                                 # a dispatch request, so the next step gets sent
-        return prev is not None and sig != prev, sig
-    # a dispatch request's reply already reaches dispatch through its own ask/wait: waking it twice costs a full re-read
-    if st == "idle" and d.get("by") == "dispatch":
-        return False, sig
-    return prev is not None and sig != prev, sig
+    run = j.get("where") if j.get("what") and j.get("alive") is not False else None
+    cx = {c["id"]: c.get("title", "") for c in d.get("codex") or [] if c.get("id") and c.get("state", "running") == "running"}
+    if not isinstance(seen, dict):  # first sight (or a watch.json from before the numbers)
+        return None, {"turn": done, "ask": ask, "job": run, "codex": cx}
+    keep = dict(seen)
+    if set(seen.get("codex") or {}) - set(cx):  # a Codex run the master could see has ended: its result waits in that worker
+        keep["codex"] = cx
+        return "codex", keep
+    if d.get("state") == "menu" and ask != seen.get("ask"):
+        keep["ask"] = ask
+        return "menu", keep
+    if seen.get("job") and seen["job"] != run:  # the job the master was told of has stopped
+        keep["job"] = run
+        return "job", keep
+    if d.get("state") == "idle" and done != seen.get("turn"):
+        keep.update(turn=done, job=run)
+        return "end", keep
+    if run and not seen.get("job") and d.get("state") == "idle":
+        keep["job"] = run  # a job seen without a new turn: its end still gets told
+    if cx != (seen.get("codex") or {}):
+        keep["codex"] = cx  # a Codex run started: its end gets told
+    return None, keep
 
 
 def probe(w, me):
@@ -470,14 +579,31 @@ def probe(w, me):
         return None
 
 
-def watch(folder, timeout, every=20):
-    """Return when any registered worker finishes a turn or puts up a question, whoever asked for it: work the user
-    typed straight into a worker's window would otherwise never reach the master."""
+def watching(pidf):
+    """The pid in dispatch/watch.pid if that process is a live worker.py watch, else None."""
+    try:
+        pid = int(open(pidf).read().split()[0])
+        cmd = subprocess.run(["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    except (OSError, ValueError, IndexError):
+        return None
+    return pid if pid != os.getpid() and "worker.py" in cmd and " watch " in cmd else None
+
+
+def watch(folder, timeout, every=int(os.environ.get("DISPATCH_WATCH_EVERY", 20))):  # env: fast rounds in tests
+    """The one way the master hears from workers: return when any registered worker ends a turn, puts up a question or
+    its Still running job stops, whoever asked it (dispatch, the user in its window, the worker itself). One per
+    project: dispatch/watch.pid, a second watch ends at once."""
     if not os.path.exists(os.path.join(folder, "dispatch", "board.json")) and os.path.exists(os.path.join(folder, "docs", "dispatch", "board.json")):
         folder = os.path.join(folder, "docs")  # the ledger may live under docs/ (SKILL.md "Ledger folder")
     cfg, sp = os.path.join(folder, "dispatch", "board.json"), os.path.join(folder, "dispatch", "watch.json")
     if not os.path.exists(cfg):  # a wrong folder would otherwise sleep silently for the whole timeout
         out({"error": f"no board.json at {cfg}: give watch the project folder (the parent of dispatch/)"}, 1)
+    pidf = os.path.join(folder, "dispatch", "watch.pid")
+    other = watching(pidf)
+    if other:  # two watches told the same reply twice
+        out({"already": other, "note": "a watch is already running for this project"})
+    with open(pidf, "w") as f:
+        f.write(str(os.getpid()))
     try:
         seen = json.load(open(sp))
     except Exception:
@@ -493,16 +619,21 @@ def watch(folder, timeout, every=20):
             d = probe(w, me)
             if not d or "state" not in d:
                 continue
-            fire, sig = fresh(seen.get(w["name"]), d)
-            if sig != seen.get(w["name"]):
-                seen[w["name"]] = sig
+            seen_before = (seen.get(w["name"]) or {}).get("codex") if isinstance(seen.get(w["name"]), dict) else None
+            ev, keep = news(seen.get(w["name"]), d)
+            if keep != seen.get(w["name"]):
+                seen[w["name"]] = keep
                 with open(sp + ".tmp", "w") as f:
                     json.dump(seen, f, ensure_ascii=False)
                 os.replace(sp + ".tmp", sp)
-            if fire:
-                more = {"questions": d.get("questions"), "screen": d.get("screen", [])[-12:]} if d["state"] == "menu" else brief(d.get("reply", ""))
-                out({"name": w["name"], "state": d["state"], "by": d.get("by") or "user", "task": d.get("task", ""), **more,
-                     **({"job": d["job"]} if d.get("job") else {})})
+            if ev:
+                more = {"questions": d.get("questions"), "screen": d.get("screen", [])[-12:]} if ev == "menu" else brief(d.get("reply", ""))
+                if ev == "codex":  # done Codex runs: what they were, before keep dropped them
+                    more["codex_done"] = [t for i, t in (seen_before or {}).items() if i not in keep.get("codex", {})]
+                out({"name": w["name"], "event": ev, "state": d["state"], "by": d.get("by") or "user", "id": d.get("id"),
+                     "task": d.get("task", ""), **more, **({"job": d["job"]} if d.get("job") else {}),
+                     **({"bg": d["bg"], "shells": d.get("shells")} if d.get("bg") else {}),
+                     **({"interrupted": True, "note": "stopped with Esc: the summary is the reply before"} if d.get("interrupted") else {})})
         time.sleep(every)
     out({"timeout": True}, 1)
 
@@ -516,7 +647,7 @@ ap.add_argument("--b64")
 ap.add_argument("--id")
 ap.add_argument("--timeout", type=int, default=1800)
 ap.add_argument("--lines", type=int, default=40)
-ap.add_argument("--no-wait", action="store_true")
+ap.add_argument("--no-wait", action="store_true", help="no-op: ask never waits now (kept so an older call still runs)")
 ap.add_argument("--full", action="store_true")
 ap.add_argument("--each", help="choose on a form of several questions: one option number per question, e.g. 1,2")
 a = ap.parse_args()
@@ -531,7 +662,11 @@ text = base64.b64decode(a.b64).decode() if a.b64 else None
 
 if a.cmd == "status":
     st, s = state(t)
-    out({"state": st, "screen": s[-25:], "questions": (hooked(t) or {}).get("questions") if st == "menu" else None, **(dd := doing(t)), "bg": bg(s), "stalled": stall(t) if bg(s) else "", "usage": usage(t), "job": jobs(t, dd.get("reply"), dd.get("sid"))})
+    h, sh = hooked(t) or {}, bg(t)
+    n = len(sh)
+    out({"state": st, "screen": s[-25:], "questions": h.get("questions") if st == "menu" else None, **(dd := doing(t)),
+         **{k: h.get(k) for k in ("turn", "done", "ask", "by", "id", "interrupted") if k in h}, "step": h.get("step") or dd.get("step"),
+         "bg": n, "shells": sh, "stalled": stall(t) if n else "", "usage": usage(t), "job": jobs(t, dd.get("reply"), dd.get("sid")), "codex": codex(dd.get("sid")), "codex_usage": codex_usage()})
 if a.cmd == "screen":
     print("\n".join(screen(t, a.lines))); sys.exit(0)
 if a.cmd == "esc":
@@ -590,7 +725,11 @@ if st == "menu":
 mid = os.urandom(4).hex()
 stamp = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M UTC%z")
 body = (text if text is not None else sys.stdin.read()).strip()
-since = time.time()
+# the worker's UserPromptSubmit hook takes this file when the prompt with this id goes in: that turn is by=dispatch
+sf = sent_file(t)
+os.makedirs(STATE_DIR, exist_ok=True)
+with open(sf, "w") as f:
+    json.dump({"id": mid, "at": time.time()}, f)
 # the worker takes anything typed into its pane as the user's words: say who is really asking, and ask for a
 # short Summary: the master reads only that
 sent = paste(t, f"[dispatch · {a.sender} · {stamp} · #{mid}]\n"
@@ -604,9 +743,8 @@ sent = paste(t, f"[dispatch · {a.sender} · {stamp} · #{mid}]\n"
          "the user reads the rest on the board. "
          "If you leave something running that is not picked up on its own (a new tmux window, something started over ssh or "
          "docker exec, a system command like scp or rsync), put one line just above 'Summary:': "
-         "`Still running: pid=<n> · <what> · <expected end HH:MM>` (elsewhere: <host>:pid=<n> or a log path; several: the one that ends last).)\n" + body)
+         "`Still running: pid=<n> · <what> · <expected end HH:MM>` (elsewhere: <host>:pid=<n> or a log path; several: the one that ends last).)\n" + body, sent=sf)
 if not sent:
     out({"id": mid, "sent": False, "error": "message is still in the input box after 4 Enters", "screen": screen(t, 15)}, 1)
-if a.no_wait:
-    out({"id": mid, "sent": True})
-wait(t, mid, a.timeout, since)
+# send only: the end (and any question on the way) reaches master through watch, whoever asked
+out({"id": mid, "sent": True})

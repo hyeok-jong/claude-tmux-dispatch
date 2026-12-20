@@ -32,19 +32,20 @@ sequenceDiagram
   P->>T: paste header #id + message, Enter
   P->>T: input box empty? (else Enter, up to 3×)
   T->>C: a new user message
+  P-->>M: {"id","sent":true} (ask returns at once)
   C->>J: user entry with #id, then the reply
-  loop every 2 s
-    P->>J: read new lines after #id
-    P->>T: capture-pane: question on screen?
+  Note over C: its hooks write busy / question / idle and turn numbers to dispatch-state
+  loop watch, every 20 s
+    M->>P: status for every worker in board.json
   end
   opt a permission or choice prompt
-    P-->>M: {"state":"menu","screen":[…]}
+    P-->>M: watch: {"event":"menu","questions":[…]}
     M-->>U: the question and options, as they are
     U->>M: "1"
-    M->>P: choose web:0.0 1, then wait --id
+    M->>P: choose web:0.0 1
   end
-  C->>J: turn_duration (the turn is over)
-  P-->>M: {"id","session_id","summary"}
+  C->>J: the turn is over (Stop hook: done = turn)
+  P-->>M: watch: {"event":"end","by":"dispatch","id","summary"}
   M->>M: ledger line in dispatch/log.md
   M-->>U: "web: done, commit 06fc150, 4 tests pass"
 ```
@@ -53,13 +54,15 @@ sequenceDiagram
 
 | piece | where it runs | what it does |
 |---|---|---|
-| `SKILL.md` | in the dispatch conversation | the rules the dispatch Claude follows: find workers, send, wait, relay questions, keep the ledger |
+| `SKILL.md` | in the dispatch conversation | the rules the dispatch Claude follows: find workers, send, watch, relay questions, keep the ledger |
+| `scripts/state_hook.py` | hooks of every Claude on a worker machine | writes the worker's state, turn and question numbers, and who asked to `~/.claude/dispatch-state/<pane>.json` |
+| `scripts/watch_check.py` | Stop hook of the dispatch conversation | refuses to let a dispatch end its turn while no `watch` runs for its folder |
 | `scripts/worker.py` | on the **worker's** machine (piped over `ssh`, and `docker exec`, on stdin) | reads the pane and the transcript, pastes messages, presses keys |
 | `board/` (a Claude Code mod) | in every Claude Code session that loads it | the board pane in the dispatch; in every session, writes the account's rate-limit use to `~/.claude/dispatch-usage` |
 | `board/web/server.py` | on the dispatch machine, `127.0.0.1:8787` | the board in a browser |
-| `dispatch/` (or `docs/dispatch/`) | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `board-state.json` (board runtime), `watch.json` (what `watch` already reported) |
+| `dispatch/` (or `docs/dispatch/`) | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `board-state.json` (board runtime), `watch.json` (what `watch` already reported), `watch.pid` (the one running watch) |
 
-Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.sh` run once (`--no-board` is enough). It adds `scripts/state_hook.py` to the hooks in `~/.claude/settings.json`: the worker's own Claude writes working, question (with the question itself) or idle to `~/.claude/dispatch-state/<pane>.json`, and `worker.py` reads that instead of guessing from the screen. In docker, run it inside the container. A pane without the hook falls back to the screen.
+Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.sh` run once (`--no-board` is enough). It adds `scripts/state_hook.py` to the hooks in `~/.claude/settings.json`: the worker's own Claude writes working, question (with the question itself) or idle to `~/.claude/dispatch-state/<pane>.json`, and `worker.py` reads that instead of guessing from the screen. It also counts turns and questions (`turn`, `done`, `ask`) and records who asked (`by`, `id`: `ask` leaves a `<pane>.sent` file with its id, which the hook takes when that prompt goes in). In docker, run it inside the container. A pane without the hook is `unknown` (NO HOOK on the board).
 
 ### Sending a message (`ask`)
 
@@ -74,13 +77,23 @@ Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.
    ```
 
    The worker treats whatever arrives in its input box as the user's words, so the header says who is really asking. `#701909d3` is a random id used to find this exact message in the transcript.
-4. **Did Enter land?** On slow remote panes a long paste can swallow the Enter. `worker.py` looks at the input box (between the last two `───` rules) and presses Enter again, up to three times. A message queued behind a running turn leaves only `Press up to edit queued messages` there, which counts as sent. If text is still in the box, `ask` returns `"sent": false`.
+4. **Did Enter land?** On slow remote panes a long paste can swallow the Enter. `worker.py` looks at the input box (between the last two `───` rules) and presses Enter again, up to three times. A message queued behind a running turn leaves only `Press up to edit queued messages` there, which counts as sent; first, though, `worker.py` checks whether the worker's hook took the `.sent` file, which means the prompt went in. If text is still in the box, `ask` returns `"sent": false`. Otherwise it returns `{"id","sent":true}` at once: it does not wait for the reply.
 
 ![The worker's pane: the header, the job, and a permission prompt](images/worker-question.png)
 
-### Reading the reply (`wait`)
+### Hearing back (`watch`)
 
-Claude Code writes every conversation to `~/.claude/projects/<folder>/<session-id>.jsonl`, where `<folder>` is the working directory with every non-alphanumeric character replaced by `-`. `worker.py` takes the pane's directory (`#{pane_current_path}`), finds the transcript that contains `#701909d3`, and reads it from that line on, every 2 seconds:
+`ask` and `choose` only put text in. Everything that comes back reaches the dispatch through **one** `watch` per dispatch folder, whoever asked the worker (the dispatch, you typing into its window, or the worker waking up on its own):
+
+```bash
+python3 worker.py watch ~/dispatch-home --timeout 86400     # run in the background by the dispatch
+```
+
+Every 20 s it runs `status` for each worker in `dispatch/board.json` (over ssh and docker too) and returns the first news as one JSON value: `event: "end"` (a turn ended; `by` = `dispatch` with the `id` from `ask`, `user` or `self`, plus the `summary`), `event: "menu"` (a question; `questions`), `event: "job"` (a Still running job it was told of has stopped) or `event: "codex"` (a Codex run the worker started has ended). It decides by the hook's turn and question numbers, not by comparing reply text, so each end and each question is told exactly once; `dispatch/watch.json` keeps what was told. A turn is told as soon as it ends even if Claude's own background shells are still running (it then carries `bg` and `shells`). Only one watch runs per folder (`dispatch/watch.pid`; a second returns `{"already": pid}`), and the Stop hook `watch_check.py` makes the dispatch start it again if it is off. The dispatch restarts it after handling each notice.
+
+### Reading the reply (`wait`, by hand)
+
+`wait` is for a person at the keyboard; the dispatch itself uses `watch`. Claude Code writes every conversation to `~/.claude/projects/<folder>/<session-id>.jsonl`, where `<folder>` is the working directory with every non-alphanumeric character replaced by `-`. `worker.py` takes the pane's directory (`#{pane_current_path}`), finds the transcript that contains `#701909d3`, and reads it from that line on, every 2 seconds:
 
 - The message counts as **read** once a `user` entry (or an `attachment` entry, when it was merged into a running turn) contains the id. A turn that was already running when the message was queued is not its reply.
 - `assistant` entries are collected per message id; the last one with text is the reply.
@@ -92,7 +105,7 @@ Claude Code writes every conversation to `~/.claude/projects/<folder>/<session-i
   ```
 
   `summary` is the reply from its last `Summary:` on (or its last 600 characters). `--full` returns the whole reply as `result`.
-- Between reads it checks the screen. A question → it returns at once with exit code 3:
+- Between reads it checks the state. A question → it returns at once with exit code 3:
 
   ```json
   {"id": "701909d3", "state": "menu", "screen": ["…", "Do you want to proceed?", "❯ 1. Yes", "  2. Yes, and don't ask again for: python3 test_app.py", "  3. Yes, and switch to auto mode", "  4. No"]}
@@ -106,15 +119,13 @@ Why not read the screen? It doesn't say when a reply ends, wraps long lines, and
 
 ### Reading the screen (`status`)
 
-| state | how it is recognised |
+| state | where it comes from |
 |---|---|
-| `menu` | a numbered option line `❯ 1.` plus `esc to cancel` or `Do you want`; or an unnumbered list (folder trust, account switch): a `❯` line just above `enter to confirm` with its sibling options indented alike |
-| `busy` | `esc to interrupt`, or a spinner line like `… (12s` |
-| `idle` | neither |
+| `busy` · `menu` · `idle` | the worker's state hook (`~/.claude/dispatch-state/<pane>.json`); Esc runs no hook, so an interrupt line in the transcript after the hook's time means idle |
+| `menu` (before the session) | the folder-trust and account screens, read from the screen: a `❯` line just above `enter to confirm` with its sibling options indented alike |
+| `unknown` | no state file for that pane: run `install.sh` on that machine |
 
-`status` also returns what the worker is on, read from the transcript tail (no model call): `task` (first line of the last request typed in, header removed), `step` (the last tool call, e.g. `Bash: run the tests`), `reply` (the last reply), `bg` (the "N shells" counter: background commands still running), `stalled` (background shells over 30 minutes with their whole process tree under 1% CPU — often a wait loop that will never end), and `usage`.
-
-If a Claude Code update changes these screen words, `state()` in `worker.py` is the one place to fix.
+`status` also returns what the worker is on, read from the transcript tail (no model call): `task` (first line of the last request typed in, header removed), `step` (the last tool call, e.g. `Bash: run the tests`), `reply` (the last reply), `bg` and `shells` (Claude's own background shells still running under the pane, from the process tree: `[{min, cpu}]` each), `stalled` (background shells over 30 minutes with their whole process tree under 1% CPU — often a wait loop that will never end), `usage`, `job` (below), and `codex` / `codex_usage` (Codex runs this conversation started, from the Codex plugin's job records, and Codex's own limits from `~/.codex/sessions`; see the README).
 
 ### Answering a question (`choose`)
 
@@ -273,13 +284,13 @@ What happens, as in the demo:
 
 ![The dispatch sends both jobs; both cards switch to WORKING](images/master-working.png)
 
-1. The dispatch checks both panes with `status`, says in one line what it sends where, and runs two `ask` commands in the background.
-2. The web worker wants to run the tests and its permission prompt comes up (it runs in the default permission mode). `ask` returns `state: menu`; the dispatch shows you the question:
+1. The dispatch checks both panes with `status`, says in one line what it sends where, runs two `ask` commands (each returns at once) and keeps one `watch` running.
+2. The web worker wants to run the tests and its permission prompt comes up (it runs in the default permission mode). `watch` returns `event: menu`; the dispatch shows you the question:
 
 ![The dispatch relays the worker's question and the board shows both workers Need!](images/master-relays-question.png)
 
-3. You answer `1`. The dispatch runs `choose web:0.0 1`, then `wait web:0.0 --id 701909d3`. Each further prompt (the edit, the commit) comes back the same way.
-4. The trainer started `train.py` in the background and said it would check back. That turn is over, so the dispatch starts `wait train:0.0` (no id) to catch the turn the trainer writes when the run ends. If the run ends before that wait starts, the wait misses it; `status` then has the reply:
+3. You answer `1`. The dispatch runs `choose web:0.0 1` and starts `watch` again. Each further prompt (the edit, the commit) comes back the same way.
+4. The trainer started `train.py` in the background and said it would check back. That turn is over (`watch` tells it). When the run ends, the trainer wakes up and writes a new turn, which `watch` tells as `by: self`:
 
 ![The trainer's pane: background run finished, val_acc reported with a Summary block](images/worker-trainer.png)
 
@@ -412,7 +423,7 @@ The board and the dispatch call `ssh gpu-box "docker exec -i eval-box python3 - 
 
 ### Long jobs (training, deploys, big builds)
 
-One Claude Code command stops after about 10 minutes. Ask the worker to run long commands in the background and check when they finish ("run it in the background and tell me the result when it ends"). When its answer is "started in the background, I'll check when it finishes", the turn is over; the dispatch then runs `wait <pane>` (no id) in the background and picks up the reply the worker writes when it wakes up. The board shows such a worker as WORKING (`1 running in background`) while the shell is alive.
+One Claude Code command stops after about 10 minutes. Ask the worker to run long commands in the background and check when they finish ("run it in the background and tell me the result when it ends"). When its answer is "started in the background, I'll check when it finishes", the turn is over; the turn the worker writes when it wakes up comes through `watch` as `by: self`. While Claude's own background shell is alive the board shows the worker as WORKING with a line `└ Shells 1 · 12 min · CPU 85%`.
 
 ### Moving results between workers
 
@@ -494,14 +505,14 @@ Every `ssh` is a fresh login. Turn on `ControlMaster` (see [An SSH worker](#an-s
 **`ask` returned `"sent": false`**
 The text stayed in the worker's input box (the Enter was swallowed, or a dialog popped up over it). Look with `worker.py screen <pane>`. Clear it by attaching and pressing Enter or `Ctrl-u`, then send again.
 
-**`wait` keeps waiting although the worker clearly finished**
-A bare `wait` (no id) only catches a turn that ends *after* it starts. In testing, a worker finished its background job seconds before the dispatch began waiting, and the wait ran into its timeout. Look with `status` (its `reply` has the last answer); after `ask`, always wait with the id it returned. If the message itself never arrived, `status` shows it still in the input box: press Enter there or send again.
+**The dispatch was not told that a worker finished**
+Check that a watch runs for the dispatch folder (`dispatch/watch.pid`) and that the worker's machine has the state hook (`status` says `unknown` otherwise; run `install.sh` there). Work that finished while no watch ran is told once when the next watch starts. If the message itself never arrived, `status` shows it still in the input box: press Enter there or send again.
 
 **Grey text in a worker's input box**
 That is Claude Code's prompt suggestion, not a message. `worker.py` ignores dim text when it checks whether a paste went through.
 
 **`{"error": "a question is waiting on screen; answer it with choose first"}`**
-By design. Answer with `choose` (the dispatch asks you first), then `wait` with the same id.
+By design. Answer with `choose` (the dispatch asks you first); the end comes through `watch`.
 
 **A worker shows Need! with `stuck? · 1 background shell(s) 369m with no CPU`**
 A background command has done nothing for over 30 minutes; often a polling loop whose condition never comes true (for example `pgrep -f` matching itself). Ask the worker what it is waiting for, or stop it with `esc`.
@@ -513,7 +524,7 @@ It opens only in a folder with `dispatch/board.json`, and only in sessions start
 That worker's machine must load the board plugin too (it writes `~/.claude/dispatch-usage`), and the account must be on a subscription plan; API-key sessions report no limits.
 
 **Two workers in the same folder — do replies mix?**
-No. `wait` follows only the transcript that contains its message id.
+No. Each pane has its own state file and transcript, and `watch` tells each worker's ends separately.
 
 **Can I type into a worker myself?**
 Yes; it is your conversation. Just not while the dispatch is pasting into it: the texts would interleave.
@@ -525,7 +536,7 @@ No, unless you give it a scope ("approve test runs without asking"); it notes ev
 Each worker runs on whatever account is logged in on its machine (or container). The dispatch's own cost stays small because it reads only the 3-line summaries.
 
 **Codex, Gemini or other agents as workers?**
-Not supported. `worker.py` reads Claude Code's screen and transcript format.
+Not as workers: `worker.py` reads Claude Code's screen and transcript format. A worker's Claude can use Codex through the Codex plugin for Claude Code; the board then shows each Codex run in that worker's card and `watch` tells when it ends, but the dispatch still talks only to the worker's Claude.
 
 **Where are the full conversations?**
 On each worker's machine in `~/.claude/projects/…/<session id>.jsonl`, as for any Claude Code session. The ledger keeps summaries and session ids.

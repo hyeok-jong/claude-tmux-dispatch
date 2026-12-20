@@ -42,9 +42,10 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 - **일꾼마다 Claude 계정이 달라도 됩니다.** 일꾼은 평범한 Claude Code 대화라서 그 기계에 로그인된 계정으로 돌고, 사용량도 그 계정에서 나갑니다. 그래서 dispatch 하나가 내 노트북(한 구독), 연구실 서버(다른 구독), 그리고 허락을 받아 그 tmux 세션에 SSH로 들어갈 수 있다면 동료가 자기 계정으로 연 대화까지 지휘할 수 있습니다.
 - **일꾼 창에 직접 시킨 일도 dispatch가 알림으로 받습니다.** 일꾼 창에 바로 입력해 시켜도, 끝나거나 질문이 뜨면 dispatch에 알림이 오고 dispatch가 아니라 내가 시킨 일(`by: user`)로 표시됩니다.
 - **고르는 것은 늘 나.** 일꾼이 승인이나 선택을 물으면 dispatch가 질문과 선택지를 그대로 보여 주고, 내가 고른 번호만 넣습니다.
+- **Codex 작업도 보입니다.** 일꾼 Claude가 OpenAI Codex에 일을 맡기면 그 카드 안에 청록색 Codex 상자(Running → Done)가 뜨고, Codex 한도 사용량도 보이며, 끝나면 dispatch가 알림을 받습니다. dispatch는 Codex에 직접 시키지 않고 늘 그 일꾼 Claude를 거칩니다([아래](#현황판의-codex)).
 - **답은 화면이 아니라 기록 파일에서.** `worker.py`가 일꾼의 `~/.claude/projects/*.jsonl`을 따라가다 그 차례가 끝나는 순간 돌아오므로, 답이 잘리거나 줄바꿈에 깨지지 않습니다.
 - **지휘하는 쪽 토큰이 적게 듭니다.** 일꾼은 답 끝에 3줄 `Summary:`를 붙이고 dispatch는 그것만 읽습니다. 전문은 현황판에서 봅니다.
-- **실시간 현황판**(Claude Code mod)이 대화 옆 칸과 브라우저에 뜹니다. 일꾼마다 상태, 지금 하는 일, 모델, 계정, 5시간·주간 한도 사용량, 장부 타임라인. 모델을 부르지 않습니다.
+- **실시간 현황판**(Claude Code mod)이 대화 옆 칸과 브라우저에 뜹니다. 일꾼마다 상태(WORKING · Need! · BREAK), 지금 하는 일, 모델, 계정, 5시간·주간 한도 사용량, 뒤에 남은 셸과 작업, Codex 작업, 장부 타임라인. 모델을 부르지 않습니다.
 
 | | tmux-dispatch | [bassimeledath/dispatch](https://github.com/bassimeledath/dispatch) | [claude-squad](https://github.com/smtg-ai/claude-squad) |
 |---|---|---|---|
@@ -67,7 +68,7 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 
 - dispatch 기계와 각 일꾼 기계에 [Claude Code](https://code.claude.com), 그 기계에서 로그인돼 있을 것.
 - 일꾼이 도는 곳마다 `tmux`, Python 3.8 이상 (macOS·Linux). 일꾼은 **tmux 안에서** 켜야 합니다.
-- 일꾼 기계마다 `install.sh`도 한 번 돌립니다(`--no-board`면 충분). 그 Claude가 일하는 중인지·묻는 중인지·쉬는지 dispatch에 알려 주는 상태 훅이 들어갑니다. 없으면 dispatch는 화면을 보고 짐작합니다.
+- 일꾼 기계마다 `install.sh`도 한 번 돌립니다(`--no-board`면 충분). 그 Claude가 일하는 중인지·묻는 중인지·쉬는지 dispatch에 알려 주는 상태 훅이 들어갑니다. 훅이 없는 창은 `unknown`(현황판 NO HOOK)으로 보이고, dispatch는 화면으로 짐작하지 않습니다.
 - 원격 일꾼: dispatch 기계에서 쓸 SSH 키, 가능하면 연결 재사용(`ControlMaster`, 가이드 참고).
 - 현황판은 mod를 지원하는 Claude Code가 필요합니다(`claude plugin test`가 되는 판). 없어도 나머지는 다 됩니다.
 
@@ -77,7 +78,7 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-dispatch && ~/.claude-tmux-dispatch/install.sh
 ```
 
-스킬을 `~/.claude/skills/tmux-dispatch`에 연결하고, 상태 훅(`scripts/state_hook.py`)을 `~/.claude/settings.json` 훅에 넣고, 현황판을 `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`에 넣습니다(먼저 사본을 남김). 현황판을 빼려면 `--no-board`(스킬과 훅만). 설정을 건드리지 않고 현황판만 써 보려면 `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
+스킬을 `~/.claude/skills/tmux-dispatch`에 연결하고, 상태 훅(`scripts/state_hook.py`)과 Stop 훅(`scripts/watch_check.py`: watch가 꺼져 있으면 dispatch 대화가 차례를 끝내지 못하게 함)을 `~/.claude/settings.json` 훅에 넣고, 현황판을 `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`에 넣습니다(먼저 사본을 남김). 현황판을 빼려면 `--no-board`(스킬과 훅만). 설정을 건드리지 않고 현황판만 써 보려면 `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
 
 ## 빠르게 시작
 
@@ -96,7 +97,7 @@ dispatch 대화에 이렇게 말합니다.
 
 (한국어로 말해도 됩니다: "tmux-dispatch로 web:0.0 창의 Claude에게 실패하는 테스트를 고치고 커밋하라고 시켜. 질문하면 나한테 보여 줘.")
 
-dispatch가 창을 찾아 머리말(`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`)을 붙여 일을 보내고, 기다리고, 질문을 전하고, 끝나면 한 줄로 알립니다. 현황판을 쓰려면 `dispatch/board.json`을 만들어 달라고 하고(예: [`examples/dispatch/`](examples/dispatch/)) `claude --continue`로 다시 켭니다.
+dispatch가 창을 찾아 머리말(`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`)을 붙여 일을 보내고, `watch` 하나를 켜 두어 어느 일꾼이든 끝나거나 질문하면 알림을 받고, 질문을 전하고, 끝나면 한 줄로 알립니다. 현황판을 쓰려면 `dispatch/board.json`을 만들어 달라고 하고(예: [`examples/dispatch/`](examples/dispatch/)) `claude --continue`로 다시 켭니다.
 
 명령과 출력까지 한 단계씩 따라 하는 설명은 [가이드](docs/guide.ko.md)에 있습니다.
 
@@ -118,6 +119,7 @@ flowchart LR
     end
   end
   M -- "python3 worker.py ask / choose" --> W1
+  W1 & W2 & W3 -. "watch: 차례 끝 · 질문 · 뒤 작업이나 Codex 끝" .-> M
   M -- "ssh gpu-box python3 - #lt; worker.py" --> W2
   M -- "ssh … docker exec -i eval-box python3 -" --> W3
   M --> L
@@ -134,9 +136,35 @@ flowchart LR
 
 서버 사이 따라 하기: [서로 닿지 않는 두 서버 잇기](docs/guide.ko.md#서로-닿지-않는-두-서버-잇기). 질문 화면 감지, 대기열에 들어간 메시지, 백그라운드 일, 현황판은 [가이드](docs/guide.ko.md#동작-원리)에 자세히 있습니다.
 
+## 현황판의 Codex
+
+일꾼 Claude는 [Claude Code용 Codex 플러그인](https://github.com/openai/codex-plugin-cc)으로 OpenAI Codex에 리뷰나 코딩을 맡길 수 있습니다. 현황판은 그 플러그인의 작업 기록을 읽어 보여 줍니다(모델 호출 없음).
+
+- **그 일꾼 카드 안의 청록색 Codex 상자**, 작업마다 하나: 작은 Codex 캐릭터(도는 동안 프롬프트가 계속 입력되는 글자 그림), `coding`·`review`, 무엇을 하는지, `Running · N min`. 끝나면 멈춘 `✓`와 `Done · took N min`. 끝난 상자는 10분 남았다가 사라집니다. 웹 현황판에도 같은 상자가 뜹니다.
+- **Codex 한도 사용량**이 계정 줄의 Claude 한도 옆에(`Codex 5h 23% · Week 9%`) 같은 색 기준으로 보입니다. 그 기계의 가장 최근 `~/.codex/sessions` 기록에서 읽습니다.
+- **Codex가 끝나면 알림:** `watch`가 `event: "codex"`를 돌려주고, dispatch는 그 일꾼 Claude에게 결과를 읽고(`/codex:result`) diff와 시험을 확인한 뒤 이어 가라고 보냅니다.
+
+상자에는 **번호(바로가기 키)도 따로 된 카드도 없습니다.** dispatch는 Codex에 직접 시킬 수 없고, 늘 그 일꾼 Claude를 거칩니다. Codex는 그 Claude가 같은 폴더·같은 대화에서 부른 도구이고, 커밋 전에 결과를 확인하는 것도 그 Claude입니다.
+
+![도는 동안 프롬프트가 움직이는 Codex 상자가 있는 현황판](docs/images/board-codex.gif)
+
 ## 화면
 
-모두 같은 데모 실행에서 찍었습니다.
+### 현황판 (예시 데이터)
+
+일꾼·기계·계정은 모두 지어낸 예시입니다(`docs/demo/example_board.py`가 폴더를 만듭니다. 실제 화면이 아닙니다).
+
+| 현황판 칸: WORKING, Need!, BREAK, Codex Running·Done | 질문이 뜬 Need!, 뒤 셸이 남은 일꾼 |
+|---|---|
+| ![](docs/images/board-overview.png) | ![](docs/images/board-need-shells.png) |
+
+| 웹 현황판 (라이트) | 웹 현황판 (다크) |
+|---|---|
+| ![](docs/images/web-board-light.png) | ![](docs/images/web-board-dark.png) |
+
+### 데모 실행
+
+예전 판에서 버리는 데모 프로젝트로 찍었습니다.
 
 | dispatch가 일꾼의 승인 질문을 전함 | 일꾼 자신의 창 |
 |---|---|
@@ -153,19 +181,23 @@ install.sh                         스킬 연결, 상태 훅 넣기, 현황판 �
 skills/tmux-dispatch/
   SKILL.md                         dispatch Claude가 따르는 규칙
   references/targets.md            내 컴퓨터·SSH·docker 일꾼에 닿는 법과 함정
-  scripts/worker.py                status · screen · ask · wait · choose · esc · stop
+  scripts/worker.py                status · screen · ask · wait · choose · esc · stop · watch
+  scripts/state_hook.py            일꾼의 상태 훅; watch_check.py: dispatch의 Stop 훅
   scripts/test_worker.py           실제 화면·기록으로 만든 자체 시험
+  scripts/test_regressions.py      지금까지 겪은 오류를 tmux 속 가짜 Claude(fake_claude.py)로 재현
   board/                           Claude Code mod: 현황판 칸, 웹 현황판, 시험
 examples/dispatch/                 board.json, workers.md, log.md
 docs/guide.md, guide.ko.md         동작 원리, 따라 하기, 사용 예, 문제 해결
-docs/demo/render.py                화면 그림을 만든 방법 (tmux 캡처 → PNG/GIF, 개인 정보 가림)
+docs/demo/                         화면 그림을 만든 방법: example_board.py(예시 데이터), crop_ansi.py, render.py(tmux 캡처 → PNG/GIF)
 ```
 
 ## 시험
 
 ```bash
 python3 skills/tmux-dispatch/scripts/test_worker.py       # worker.py, tmux 없이
-claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (16개)
+python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # 지난 오류를 tmux 속 가짜 Claude로 (몇 분)
+python3 -B skills/tmux-dispatch/board/web/test_server.py  # 웹 현황판
+claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (24개)
 ```
 
 ## 안전

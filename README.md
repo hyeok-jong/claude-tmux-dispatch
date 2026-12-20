@@ -42,9 +42,10 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 - **Workers can be on different Claude accounts.** Each worker is an ordinary Claude Code session that runs under whatever account is signed in on its machine, and its usage counts against that account. So one dispatch can direct your laptop on one subscription, a lab server on another, and — with their permission and SSH access to that tmux session — a colleague's session on their own account.
 - **Work you give a worker yourself reaches the dispatch too.** Type straight into any worker's window and the dispatch still gets a notification when it finishes or asks a question, marked as yours (`by: user`) rather than the dispatch's.
 - **You stay in charge.** When a worker hits a permission or choice prompt, the dispatch shows you the question and options as they are and types only the number you pick.
+- **Codex runs show up too.** When a worker's Claude hands a job to OpenAI Codex, its card gets a teal Codex box (Running → Done) and the board shows Codex's own limits; the dispatch hears when the run ends. The dispatch never drives Codex itself: it goes through that worker's Claude ([below](#codex-on-the-board)).
 - **Reads replies from transcripts, not the screen.** `worker.py` follows the worker's `~/.claude/projects/*.jsonl` and returns at the exact end of the turn, so replies are complete and never cut by line wrapping.
 - **Cheap on the dispatch.** Workers end with a 3-line `Summary:` and the dispatch reads only that; you read full replies on the board.
-- **A live board** next to the conversation (a Claude Code mod) and in the browser: each worker's state, what it is doing now, its model, account and 5-hour/weekly limit use, plus the ledger timeline. It never calls a model.
+- **A live board** next to the conversation (a Claude Code mod) and in the browser: each worker's state (WORKING · Need! · BREAK), what it is doing now, its model, account and 5-hour/weekly limit use, background shells and jobs, Codex runs, plus the ledger timeline. It never calls a model.
 
 | | tmux-dispatch | [bassimeledath/dispatch](https://github.com/bassimeledath/dispatch) | [claude-squad](https://github.com/smtg-ai/claude-squad) |
 |---|---|---|---|
@@ -66,7 +67,7 @@ Pick tmux-dispatch when your work is spread over machines and you want the sessi
 
 - [Claude Code](https://code.claude.com) on the dispatch machine and on each worker machine, logged in there.
 - `tmux` and Python 3.8+ wherever a worker runs (macOS or Linux). Workers must be started **inside tmux**.
-- On each worker machine, run `install.sh` too (`--no-board` is enough): it adds the state hook that tells the dispatch whether that Claude is working, asking or resting. Without it the dispatch falls back to guessing from the screen.
+- On each worker machine, run `install.sh` too (`--no-board` is enough): it adds the state hook that tells the dispatch whether that Claude is working, asking or resting. A pane without it shows as `unknown` (NO HOOK on the board); the dispatch does not guess from the screen.
 - For remote workers: SSH keys from the dispatch machine, ideally with connection reuse (`ControlMaster`, see the guide).
 - The board needs a Claude Code version with mods (`claude plugin test` works). Without it, everything else still works.
 
@@ -76,7 +77,7 @@ Pick tmux-dispatch when your work is spread over machines and you want the sessi
 git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-dispatch && ~/.claude-tmux-dispatch/install.sh
 ```
 
-This links the skill into `~/.claude/skills/tmux-dispatch`, adds the state hook (`scripts/state_hook.py`) to the hooks in `~/.claude/settings.json`, and adds the board to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json` (backed up first). `--no-board` leaves the board out (skill and hook only). To try the board without touching settings: `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
+This links the skill into `~/.claude/skills/tmux-dispatch`, adds the state hook (`scripts/state_hook.py`) and a Stop hook (`scripts/watch_check.py`: a dispatch conversation may not end its turn while its watch is off) to the hooks in `~/.claude/settings.json`, and adds the board to `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json` (backed up first). `--no-board` leaves the board out (skill and hook only). To try the board without touching settings: `claude --plugin-dir ~/.claude-tmux-dispatch/skills/tmux-dispatch/board`.
 
 ## Quick start
 
@@ -93,7 +94,7 @@ Then tell the dispatch conversation:
 
 > Use tmux-dispatch. The worker "web" is the Claude in tmux pane web:0.0. Ask it to make the failing tests pass and commit. Show me any question it asks.
 
-It finds the pane, sends the job with a header (`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`), waits, relays prompts, and answers with one line when the work is done. For the board, ask it to set up `dispatch/board.json` (example in [`examples/dispatch/`](examples/dispatch/)) and restart with `claude --continue`.
+It finds the pane, sends the job with a header (`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`), keeps one `watch` running that tells it when any worker finishes or asks something, relays prompts, and answers with one line when the work is done. For the board, ask it to set up `dispatch/board.json` (example in [`examples/dispatch/`](examples/dispatch/)) and restart with `claude --continue`.
 
 The [guide](docs/guide.md) walks through this with every command and its output.
 
@@ -115,6 +116,7 @@ flowchart LR
     end
   end
   M -- "python3 worker.py ask / choose" --> W1
+  W1 & W2 & W3 -. "watch: turn ended · question · job or Codex run ended" .-> M
   M -- "ssh gpu-box python3 - #lt; worker.py" --> W2
   M -- "ssh … docker exec -i eval-box python3 -" --> W3
   M --> L
@@ -131,9 +133,35 @@ flowchart LR
 
 Cross-server walkthrough: [Bridging two servers that can't reach each other](docs/guide.md#bridging-two-servers-that-cant-reach-each-other). Details — state detection, queued messages, background jobs, the board — in [docs/guide.md](docs/guide.md#how-it-works).
 
+## Codex on the board
+
+A worker's Claude can hand a review or a coding job to OpenAI Codex through the [Codex plugin for Claude Code](https://github.com/openai/codex-plugin-cc). The board picks that up from the plugin's own job records, with no model call:
+
+- **A teal Codex box inside that worker's card**, one per run: a small Codex character (a prompt that keeps typing while it runs), `coding` or `review`, what it is on, and `Running · N min`; when it ends, a still `✓` and `Done · took N min`. A finished box stays 10 minutes, then goes. The web board shows the same box.
+- **Codex limits** next to Claude's on the account line (`Codex 5h 23% · Week 9%`), read from the newest `~/.codex/sessions` log on that machine, with the same colour levels.
+- **A notification when a Codex run ends:** `watch` returns `event: "codex"`, and the dispatch asks that worker's Claude to read the result (`/codex:result`), check the diff and tests, and carry on.
+
+The box has **no number key and no card of its own**: the dispatch cannot tell Codex what to do. It always goes through the worker's Claude, which called Codex as a tool in the same folder and session, and which checks the result before anything is committed.
+
+![The board with a Codex box typing while it runs](docs/images/board-codex.gif)
+
 ## Screenshots
 
-All from the same demo run.
+### The board, with example data
+
+Made-up workers, machines and accounts (`docs/demo/example_board.py` builds the folder; nothing real is shown).
+
+| The board pane: WORKING, Need!, BREAK, Codex Running and Done | Need! with a question, a worker with a background shell left |
+|---|---|
+| ![](docs/images/board-overview.png) | ![](docs/images/board-need-shells.png) |
+
+| Web board (light) | Web board (dark) |
+|---|---|
+| ![](docs/images/web-board-light.png) | ![](docs/images/web-board-dark.png) |
+
+### From the demo run
+
+Recorded on an earlier version with a throwaway demo project.
 
 | The dispatch relays a worker's permission prompt | The worker's own pane |
 |---|---|
@@ -150,19 +178,23 @@ install.sh                         link the skill, add the state hook, load the 
 skills/tmux-dispatch/
   SKILL.md                         what the dispatch Claude follows
   references/targets.md            reaching local / SSH / docker workers, and the traps
-  scripts/worker.py                status · screen · ask · wait · choose · esc · stop
+  scripts/worker.py                status · screen · ask · wait · choose · esc · stop · watch
+  scripts/state_hook.py            the worker's state hook; watch_check.py: the dispatch's Stop hook
   scripts/test_worker.py           self-checks on real screens and transcripts
+  scripts/test_regressions.py      every fault seen so far, replayed on fake Claudes in tmux (fake_claude.py)
   board/                           Claude Code mod: board pane, web board, tests
 examples/dispatch/                 board.json, workers.md, log.md
 docs/guide.md, guide.ko.md         how it works, tutorial, recipes, FAQ
-docs/demo/render.py                how the screenshots were made (tmux capture → PNG/GIF, with redaction)
+docs/demo/                         how the screenshots were made: example_board.py (example data), crop_ansi.py, render.py (tmux capture → PNG/GIF)
 ```
 
 ## Tests
 
 ```bash
 python3 skills/tmux-dispatch/scripts/test_worker.py       # worker.py, no tmux needed
-claude plugin test skills/tmux-dispatch/board              # board logic (16 tests)
+python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # past faults on fake Claudes in tmux (a few minutes)
+python3 -B skills/tmux-dispatch/board/web/test_server.py  # web board
+claude plugin test skills/tmux-dispatch/board              # board logic (24 tests)
 ```
 
 ## Safety

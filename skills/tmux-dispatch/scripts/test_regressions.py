@@ -1,0 +1,457 @@
+"""Every dispatch fault seen so far, replayed on this machine: fake_claude.py in temporary tmux
+sessions, a temporary HOME and dispatch folder, the real worker.py / state_hook.py / watch_check.py. Touches no real
+worker. Run: python3 -B test_regressions.py [name ...]   -> one line per case, a table at the end; exit 1 if any failed."""
+import json, os, shutil, subprocess, sys, tempfile, time, uuid
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+W, HOOK, FAKE, CHECK = (os.path.join(HERE, f) for f in ("worker.py", "state_hook.py", "fake_claude.py", "watch_check.py"))
+TMP = tempfile.mkdtemp(prefix="dregr-")
+HOME = os.path.join(TMP, "home")
+DISP = os.path.join(TMP, "dispatch-home")
+os.makedirs(os.path.join(DISP, "dispatch"))
+ENV = dict(os.environ, HOME=HOME, DISPATCH_WATCH_EVERY="1")
+TAG = uuid.uuid4().hex[:6]
+panes = {}
+
+
+def tm(*a):
+    return subprocess.run(["tmux", *a], capture_output=True, text=True).stdout.strip()
+
+
+def open_pane(name, **env):
+    d = os.path.join(TMP, "proj-" + name)
+    os.makedirs(d, exist_ok=True)
+    s = f"dregr-{TAG}-{name}"
+    extra = [x for k, v in {"HOME": HOME, "FAKE_HOOK": HOOK, **env}.items() for x in ("-e", f"{k}={v}")]
+    subprocess.run(["tmux", "new-session", "-d", "-s", s, "-x", "200", "-y", "50", "-c", d, *extra, sys.executable, FAKE], check=True)
+    panes[name] = s + ":0.0"
+    time.sleep(1.5)
+    board()
+    return panes[name]
+
+
+def board():
+    with open(os.path.join(DISP, "dispatch", "board.json"), "w") as f:
+        json.dump({"workers": [{"name": n, "host": "local", "pane": p} for n, p in panes.items()]}, f)
+
+
+def w(*a, inp=None, timeout=60):
+    r = subprocess.run([sys.executable, "-B", W, *a], capture_output=True, text=True, env=ENV, input=inp, timeout=timeout)
+    try:
+        return r.returncode, json.JSONDecoder().raw_decode(r.stdout)[0]
+    except ValueError:
+        return r.returncode, {"raw": r.stdout + r.stderr}
+
+
+def ask(p, msg):
+    return w("ask", p, "--from", "test", "--b64", __import__("base64").b64encode(msg.encode()).decode())
+
+
+def watch_once(secs):
+    return w("watch", DISP, "--timeout", str(secs), timeout=secs + 60)[1]
+
+
+def events(secs, quiet=4):
+    """Every watch event in the next secs (watch restarted after each, as the dispatch does), until quiet s with none."""
+    got, end = [], time.time() + secs
+    while time.time() < end:
+        d = watch_once(max(1, min(quiet, int(end - time.time()))))
+        if d.get("timeout"):
+            if got:
+                break
+            continue
+        got.append(d)
+    return got
+
+
+def settle():
+    """Take every pending event so the case starts clean."""
+    events(6, quiet=3)
+
+
+def status(p):
+    return w("status", p)[1]
+
+
+def until(p, pred, secs=20):
+    end = time.time() + secs
+    while time.time() < end:
+        d = status(p)
+        if pred(d):
+            return d
+        time.sleep(0.5)
+    return status(p)
+
+
+RESULTS = []
+
+
+def case(name, when, how):
+    def deco(fn):
+        RESULTS.append([name, when, how, fn, None, ""])
+        return fn
+    return deco
+
+
+# ---- the seven planned tests ----
+
+@case('① dispatch ask → one end (by=dispatch, id)', 'plan 1', 'ask SLEEP 2 → count watch events')
+def t1():
+    p = open_pane("t1"); settle()
+    t0 = time.time(); code, r = ask(p, "SLEEP 2")
+    assert code == 0 and r.get("sent") is True and time.time() - t0 < 15, r  # sends and returns, no waiting
+    ev = events(25)
+    assert [(e["event"], e["by"], e["id"]) for e in ev] == [("end", "dispatch", r["id"])], ev
+
+
+@case('② choice question → one question, then one end after choose', 'plan 2 · end missed after choose', 'ask ASK 1 → choose 1')
+def t2():
+    p = open_pane("t2"); settle()
+    ask(p, "ASK 1")
+    ev = events(20)
+    assert [e["event"] for e in ev] == ["menu"] and ev[0]["questions"], ev
+    code, r = w("choose", p, "1")
+    assert code == 0 and r.get("answered"), r
+    ev = events(20)
+    assert [e["event"] for e in ev] == ["end"], ev
+
+
+@case('③ a person types into the pane → one end, by=user', 'plan 3 · work typed into a pane was never told', 'send-keys SLEEP 1')
+def t3():
+    p = open_pane("t3"); settle()
+    tm("send-keys", "-t", p, "-l", "SLEEP 1"); time.sleep(0.3); tm("send-keys", "-t", p, "Enter")
+    ev = events(20)
+    assert [(e["event"], e["by"]) for e in ev] == [("end", "user")], ev
+
+
+@case('④ watch off → the Stop hook blocks; started again, the missed end comes once', 'plan 4 · watch stopped for 9 hours', 'watch_check.py, 3 inputs + an end while off')
+def t4():
+    p = open_pane("t4"); settle()
+    run = lambda **e: subprocess.run([sys.executable, CHECK], input=json.dumps({"cwd": DISP, **e}), capture_output=True, text=True, env=ENV).stdout
+    pidf = os.path.join(DISP, "dispatch", "watch.pid")
+    if os.path.exists(pidf):
+        os.remove(pidf)
+    assert '"block"' in run(), "no watch: blocked"
+    assert run(stop_hook_active=True) == "", "already blocked once: let it stop"
+    assert run(cwd=TMP) == "", "not a dispatch folder: silent"
+    quiet = subprocess.Popen([sys.executable, "-B", W, "watch", DISP, "--timeout", "30"], env=ENV, stdout=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    blocked = run()
+    quiet.terminate(); quiet.wait()
+    assert blocked == "", "watch running: no block"
+    ask(p, "SLEEP 1"); time.sleep(6)  # ends while no watch runs
+    bgw = subprocess.Popen([sys.executable, "-B", W, "watch", DISP, "--timeout", "30"], env=ENV, stdout=subprocess.PIPE, text=True)
+    out = json.JSONDecoder().raw_decode(bgw.communicate(timeout=40)[0])[0]
+    assert out.get("event") == "end", out  # the missed end, told once on start
+    assert events(8) == []
+
+
+@case('⑤ wakes itself on a background end → one end, by=self', 'plan 5 · end of an outside job missed', 'ask BG 4 / WAKESTOP 4')
+def t5():
+    p = open_pane("t5"); settle()
+    ask(p, "BG 4")  # no shell of its own while it waits: the first reply is its own end (a real Claude's bg shell merges them, see doc)
+    ev = events(25, quiet=8)
+    assert [(e["event"], e["by"]) for e in ev] == [("end", "dispatch"), ("end", "self")], ev
+    ask(p, "WAKESTOP 4")  # if Claude Code ever wakes with no prompt hook: a Stop alone is a self turn
+    ev = events(25, quiet=8)
+    assert [(e["event"], e["by"]) for e in ev] == [("end", "dispatch"), ("end", "self")], ev
+
+
+@case('⑥ two watches → the second ends at once, one notice', 'plan 6', 'two watches at once')
+def t6():
+    p = open_pane("t6"); settle()
+    a = subprocess.Popen([sys.executable, "-B", W, "watch", DISP, "--timeout", "40"], env=ENV, stdout=subprocess.PIPE, text=True)
+    time.sleep(1.5)
+    t0 = time.time(); b = watch_once(30)
+    assert b.get("already") == a.pid and time.time() - t0 < 10, b
+    ask(p, "SLEEP 1")
+    out = json.JSONDecoder().raw_decode(a.communicate(timeout=50)[0])[0]
+    assert out.get("event") == "end" and events(6) == [], out
+
+
+@case('⑦ stopped with Esc → one end, no question left', 'plan 7 · stayed busy after Esc', 'ask SLEEP 30 → esc / ASK 1 → esc')
+def t7():
+    p = open_pane("t7"); settle()
+    ask(p, "SLEEP 30"); until(p, lambda d: d["state"] == "busy")
+    w("esc", p)
+    ev = events(15)
+    assert [e["event"] for e in ev] == ["end"] and ev[0].get("interrupted") and status(p)["state"] == "idle", ev
+    ask(p, "ASK 1")
+    assert [e["event"] for e in events(15)] == ["menu"]
+    w("esc", p)
+    ev = events(15)
+    assert [e["event"] for e in ev] == ["end"] and status(p)["state"] == "idle", ev
+
+
+# ---- every fault seen so far ----
+
+@case('ask pressed Yes with Enter while a question was up', '', 'ask on a PERM screen → refused, turn unchanged')
+def r_menu_ask():
+    p = open_pane("menuask"); settle()
+    ask(p, "PERM"); until(p, lambda d: d["state"] == "menu")
+    before = status(p)["turn"]
+    code, r = ask(p, "SLEEP 1")
+    assert code == 3 and "question" in r.get("error", ""), r
+    assert status(p)["turn"] == before and status(p)["state"] == "menu"
+    w("choose", p, "1"); settle()
+
+
+@case('same tmux buffer name: parallel sends failed', '', 'ask into two panes at once')
+def r_parallel():
+    a, b = open_pane("para"), open_pane("parb"); settle()
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(2) as ex:
+        rs = list(ex.map(lambda p: ask(p, "SLEEP 1"), [a, b]))
+    assert all(c == 0 and r.get("sent") for c, r in rs), rs
+    ev = events(25)
+    assert sorted(e["name"] for e in ev) == ["para", "parb"], ev
+
+
+@case('a slow pane swallows the Enter', 'slow remote pane', 'FAKE_SWALLOW: first Enter ignored')
+def r_swallow():
+    p = open_pane("swallow", FAKE_SWALLOW="1"); settle()
+    code, r = ask(p, "SLEEP 1")
+    assert code == 0 and r.get("sent"), r
+    assert [e["event"] for e in events(20)] == ["end"]
+
+
+@case('wait with an empty --id sat on a finished reply', '', "wait --id ''")
+def r_empty_id():
+    p = open_pane("emptyid")
+    code, r = w("wait", p, "--id", "")
+    assert code == 2 and "empty" in r.get("error", ""), r
+
+
+@case("message sent while busy: queued but sent:false, wait --id gave the earlier turn's reply", 'docker worker',
+      'second ask during SLEEP 6 → sent, wait --id, two ends')
+def r_queued():
+    p = open_pane("queued"); settle()
+    _, r1 = ask(p, "SLEEP 6"); until(p, lambda d: d["state"] == "busy")
+    code, r2 = ask(p, "SLEEP 1")
+    assert code == 0 and r2.get("sent"), r2
+    _, got = w("wait", p, "--id", r2["id"], "--timeout", "30", timeout=60)
+    assert "SLEEP done" in got.get("summary", "") and got.get("id") == r2["id"], got
+    ev = events(25)
+    assert [(e["event"], e["id"]) for e in ev][-1] == ("end", r2["id"]) and len(ev) in (1, 2), ev  # 1 if both ended before watch looked
+
+
+@case('stop: error when the pane closes after /exit', '', 'stop')
+def r_stop():
+    p = open_pane("stop"); settle()
+    code, r = w("stop", p)
+    assert code == 0 and r.get("stopped"), r
+    panes.pop("stop"); board()
+
+
+@case('watch given dispatch/ slept silently', '', 'watch <…/dispatch>')
+def r_bad_folder():
+    t0 = time.time()
+    code, r = w("watch", os.path.join(DISP, "dispatch"), "--timeout", "60")
+    assert code != 0 and "board.json" in r.get("error", "") and time.time() - t0 < 10, r
+
+
+@case('a tabbed form of questions read as idle', '', 'ASK 2 → menu · 2 questions → choose --each')
+def r_tabs():
+    p = open_pane("tabs"); settle()
+    ask(p, "ASK 2")
+    ev = events(20)
+    assert [e["event"] for e in ev] == ["menu"] and len(ev[0]["questions"]) == 2, ev
+    code, r = w("choose", p, "1")
+    assert code == 2, r  # one number for two questions: refused
+    code, r = w("choose", p, "--each", "1,2")
+    assert code == 0 and r.get("answered"), r
+    assert [e["event"] for e in events(20)] == ["end"]
+
+
+@case('a claude -p inside the pane overwrote the state', '', 'INNER: still busy after the inner Stop')
+def r_inner():
+    p = open_pane("inner"); settle()
+    ask(p, "INNER")
+    d = until(p, lambda d: d["state"] == "busy")
+    time.sleep(1)
+    assert status(p)["state"] == "busy", "inner Stop must not end the outer turn"
+    assert [e["event"] for e in events(20)] == ["end"]
+
+
+@case("a dispatch request's reply told twice (ask/wait and watch)", '22 of 45 notices', 'ask returns no reply + one watch')
+def r_double():
+    p = open_pane("double"); settle()
+    _, r = ask(p, "SLEEP 1")
+    assert "summary" not in r, r
+    assert len(events(20)) == 1
+
+
+@case("a hook's helper taken for a job: same reply told twice", '', 'HOOKHELPER: a hooks/ helper left at Stop')
+def r_hook_helper():
+    p = open_pane("hookhelper"); settle()
+    ask(p, "HOOKHELPER")
+    ev = events(20, quiet=10)
+    assert [e["event"] for e in ev] == ["end"] and not ev[0].get("job"), ev
+
+
+@case('the compaction summary read as a user request', '', 'COMPACT: by=dispatch and task kept after the summary line')
+def r_compact():
+    p = open_pane("compact"); settle()
+    ask(p, "COMPACT")
+    ev = events(20)
+    assert [(e["event"], e["by"]) for e in ev] == [("end", "dispatch")] and ev[0]["task"] == "COMPACT", ev
+
+
+@case('end missed after --no-wait', 'four workers at once', 'an old --no-wait call → watch still tells')
+def r_nowait():
+    p = open_pane("nowait"); settle()
+    code, r = w("ask", p, "--from", "t", "--no-wait", inp="SLEEP 1")
+    assert code == 0 and r.get("sent"), r
+    assert [e["event"] for e in events(20)] == ["end"]
+
+
+@case('end of an outside job (caught by session id)', '', 'JOB 6: one end + one job end')
+def r_job():
+    p = open_pane("job"); settle()
+    ask(p, "JOB 6")
+    ev = events(40, quiet=15)  # the job end can come >10 s after the turn end when the machine is busy
+    assert [e["event"] for e in ev] == ["end", "job"], ev
+
+
+@case('training end in a separate tmux window missed (Still running line)', '7-hour training run', 'TMUXJOB 6: end + job end')
+def r_tmuxjob():
+    p = open_pane("tmuxjob"); settle()
+    ask(p, "TMUXJOB 6")
+    ev = events(40, quiet=15)  # the job end can come >10 s after the turn end when the machine is busy
+    assert [e["event"] for e in ev] == ["end", "job"], ev
+
+
+@case('a finished reply not told while shells were left', 'a find with no CPU for 20 min', 'SHELL 8: reply → end at once with bg·shells, nothing more when the shell ends')
+def r_shell():
+    p = open_pane("shell"); settle()
+    t0 = time.time(); ask(p, "SHELL 8")
+    ev = events(30, quiet=12)
+    assert [e["event"] for e in ev] == ["end"] and ev[0]["bg"] == 1 and ev[0]["shells"][0]["cpu"] < 5, ev
+    assert time.time() - t0 < 40  # told while the shell still ran, not after it
+
+
+@case('background shell with no CPU (wait loop) = stuck?', 'a pgrep loop for 6 hours', 'stalled() table')
+def r_stalled():
+    ns = {}
+    src = open(W).read()
+    exec(src[src.index("def stalled("):src.index("def stall(")], ns)
+    rows = [(10, 1, 0.0, 0, "claude"), (11, 10, 0.0, 4000, "bash -c source shell-snapshots/x; while"), (12, 11, 0.1, 4000, "sleep 5")]
+    assert ns["stalled"](rows, 10).startswith("1 background shell(s) 66m")
+    assert ns["stalled"]([*rows[:2], (12, 11, 5.0, 4000, "train")], 10) == ""
+
+
+@case('guessing a pane without the hook from its screen', '', 'pane with no state file → unknown')
+def r_nohook():
+    p = open_pane("nohook"); settle()
+    pane = tm("display", "-p", "-t", p, "#{pane_id}").lstrip("%")
+    os.rename(os.path.join(HOME, ".claude/dispatch-state", pane + ".json"), os.path.join(TMP, "moved.json"))
+    try:
+        assert status(p)["state"] == "unknown"
+    finally:
+        os.rename(os.path.join(TMP, "moved.json"), os.path.join(HOME, ".claude/dispatch-state", pane + ".json"))
+
+
+@case('a Codex run not on the card and its end not told', 'Codex coding runs', 'fake plugin record + detached task-worker → codex line, not a job, codex once at the end')
+def r_codex():
+    p = open_pane("codex"); ask(p, "SLEEP 0"); settle()
+    sid = status(p)["sid"]
+    worker_ = [sys.executable, "-c", "import time; time.sleep(60)", "/x/openai-codex/scripts/codex-companion.mjs", "task-worker", "fake-" + TAG]
+    subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *worker_], env=dict(ENV, CLAUDE_CODE_SESSION_ID=sid))
+    time.sleep(1)
+    # only this test's fake: a bare "task-worker" pattern once killed a real Codex run
+    pid = int(subprocess.run(["pgrep", "-f", "task-worker fake-" + TAG], capture_output=True, text=True).stdout.split()[0])
+    st = os.path.join(HOME, ".claude/plugins/data/codex-openai-codex/state/proj-codex-0123456789abcdef")
+    os.makedirs(st, exist_ok=True)
+    job = {"id": "task-1", "kind": "task", "title": "fix login", "status": "running", "startedAt": "2026-01-05T05:00:00Z",
+           "pid": pid, "sessionId": sid, "write": True}
+    json.dump({"version": 1, "jobs": [job, {**job, "id": "task-0", "status": "completed"}, {**job, "id": "o", "sessionId": "other"}]}, open(st + "/state.json", "w"))
+    try:
+        d = status(p)
+        assert [(c["id"], c["kind"]) for c in d["codex"]] == [("task-1", "coding")] and not d["job"], d  # shown as Codex, not a job
+        assert events(6, quiet=3) == []                      # a run starting is no news
+    finally:
+        os.kill(pid, 15)
+    time.sleep(1)
+    ev = events(15)
+    assert [(e["event"], e.get("codex_done")) for e in ev] == [("codex", ["fix login"])], ev  # no summary in this record: title   # its end: once
+    assert status(p)["codex"] == []                          # record still says running, pid gone: not shown
+
+
+@case('a finished Codex run stays Done for 10 min · Codex limits', 'Codex box on the board', 'fake records (ended 2 and 20 min ago) + fake rollout rate_limits')
+def r_codex_done_usage():
+    p = open_pane("codexdone"); ask(p, "SLEEP 0"); settle()
+    sid = status(p)["sid"]
+    iso = lambda dt: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - dt))
+    st = os.path.join(HOME, ".claude/plugins/data/codex-openai-codex/state/proj-done-0123456789abcdef")
+    os.makedirs(st, exist_ok=True)
+    base = {"kind": "review", "status": "completed", "sessionId": sid, "startedAt": iso(400)}
+    json.dump({"jobs": [{**base, "id": "r-new", "summary": "new", "completedAt": iso(120)},
+                        {**base, "id": "r-old", "summary": "old", "completedAt": iso(1200)}]}, open(st + "/state.json", "w"))
+    rd = os.path.join(HOME, ".codex/sessions/2026/12/21")
+    os.makedirs(rd, exist_ok=True)
+    rl = lambda pct, m, reset: {"used_percent": pct, "window_minutes": m, "resets_at": reset}
+    with open(rd + "/rollout-x.jsonl", "w") as f:
+        f.write(json.dumps({"payload": {"rate_limits": {"primary": rl(1.0, 300, time.time() - 5), "secondary": rl(9.0, 10080, time.time() + 9)}}}) + "\n")
+        f.write(json.dumps({"payload": {"rate_limits": {"primary": rl(72.4, 300, time.time() + 99), "secondary": rl(5.0, 43200, time.time() - 1)}}}) + "\n")
+    try:
+        d = status(p)
+        assert [(c["id"], c["state"]) for c in d["codex"]] == [("r-new", "done")], (d["codex"], sid, d.get("sid"), os.listdir(os.path.dirname(st)))   # 2 min ago: Done; 20 min ago: gone
+        assert [(u["name"], u["pct"]) for u in d["codex_usage"]] == [("5h", 72)], d["codex_usage"]  # the last line wins, a past reset is dropped
+        assert events(6, quiet=3) == []                                       # a done run seen first is no news
+    finally:
+        shutil.rmtree(st); shutil.rmtree(os.path.join(HOME, ".codex"))
+
+
+@case('a missing tmux pane died with ValueError', '', 'status · ask on a missing pane → no such pane error')
+def r_no_pane():
+    for cmd in (["status"], ["ask", "--from", "t"]):
+        code, r = w(cmd[0], f"dregr-none-{TAG}:0.0", *cmd[1:], inp="x")
+        assert code == 2 and r.get("error", "").startswith("no such pane"), r
+
+
+@case('a decision written only in the summary: no Need!', '', 'the header asks for a choice question')
+def r_header():
+    assert "AskUserQuestion" in open(W).read().split("# ask")[-1]
+
+
+# already tested statically (test_worker.py, board tests): cursor on a menu without numbers, the folder-trust screen,
+# a titled input-box border, the board with job {}, the board finding board.json from cwd.
+STATIC = [("choose pressed Go Back on a menu without numbers", "", "test_worker.py plain_options"),
+          ("the folder-trust screen not read as a question", "", "test_worker.py plain_options"),
+          ("a titled input-box border → sent:false every time", "", "test_worker.py pending_input"),
+          ("board: crashed on j.eta for a worker without a job", "", "claude plugin test board"),
+          ("board: board.json not looked up from cwd", "", "claude plugin test board")]
+NOT = [("the probe itself over SSH and docker", "", "real server panes are left alone; the same worker.py only runs on ssh stdin there"),
+       ("a --model alias resolved to an old model", "", "a rule (use the full name), not code"),
+       ("old numbers from notes handed to a worker as fact", "", "a rule (the worker counts), not code")]
+
+if __name__ == "__main__":
+    pick = sys.argv[1:]
+    try:
+        for r in RESULTS:
+            if pick and r[3].__name__ not in pick:
+                continue
+            t0 = time.time()
+            try:
+                r[3](); r[4] = "pass"
+            except Exception as e:
+                r[4], r[5] = "FAIL", f"{type(e).__name__}: {str(e)[:300]}"
+            print(f"{r[4]}  {r[0]}  ({time.time() - t0:.0f}s) {r[5]}", flush=True)
+    finally:
+        for p in panes.values():
+            tm("kill-session", "-t", p.split(":")[0])
+        for s in tm("ls", "-F", "#{session_name}").splitlines():
+            if s.startswith("fakejob-"):
+                tm("kill-session", "-t", s)
+        subprocess.run(["pkill", "-f", "fakejob"], capture_output=True)
+        shutil.rmtree(TMP, ignore_errors=True)
+    print("\n| fault | seen | how tested | result | note |\n|---|---|---|---|---|")
+    for r in RESULTS:
+        if r[4]:
+            print(f"| {r[0]} | {r[1]} | {r[2]} | {r[4]} | {r[5]} |")
+    if not pick:
+        for n, wh, how in STATIC:
+            print(f"| {n} | {wh} | {how} | static test | |")
+        for n, wh, why in NOT:
+            print(f"| {n} | {wh} | - | not tested | {why} |")
+    sys.exit(1 if any(r[4] == "FAIL" for r in RESULTS) else 0)

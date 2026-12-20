@@ -79,25 +79,24 @@ exec(psrc, ns)
 assert ns["pending_input"]("p") is False                         # a titled rule above the box is a rule (real screen)
 print("ok pending")
 
-# watch: what counts as news for the master
-fr = {}
-exec(src[src.index("def fresh("):src.index("def probe(")], fr)
-f = fr["fresh"]
-idle = {"state": "idle", "reply": "done", "bg": 0}
-base = f(None, idle)[1]
-assert f(None, idle) == (False, base)                            # first sight: baseline only
-assert f(base, idle) == (False, base)                            # same reply again: nothing new
-assert f(base, {**idle, "reply": "new reply"})[0]                # new reply: tell the master
-assert f(base, {"state": "busy"}) == (False, base)               # working: keep the old signature
-assert f(base, {**idle, "reply": "new reply", "bg": 2}) == (False, base)  # idle with background shells is still working
-m = f(base, {"state": "menu", "screen": ["❯ 1. Yes", "  2. No"]})
-assert m[0] and m[1].startswith("menu:")                         # a question: tell the master
-assert f(m[1], {"state": "menu", "screen": ["❯ 1. Yes", "  2. No"]})[0] is False  # same question: once
-assert f(None, {"state": "idle", "reply": ""}) == (False, "")    # cleared worker: seen, nothing yet
-assert f("", idle)[0]                                            # ...so its first reply after that is news
-d = {**idle, "reply": "done for dispatch", "by": "dispatch"}
-assert f(base, d) == (False, f(base, d)[1]) and f(base, d)[1] != base  # dispatch's own request: ask/wait reports it
-assert f(base, {**d, "by": "self"})[0]                           # woke on its own background job: report it
+# watch: what counts as news for the master — numbers from the worker's hook
+fr = {"json": json}
+exec(src[src.index("def news("):src.index("def probe(")], fr)
+f = fr["news"]
+idle = {"state": "idle", "reply": "done", "bg": 0, "turn": 3, "done": 3, "ask": 1, "by": "dispatch"}
+ev, base = f(None, idle)
+assert ev is None and base["turn"] == 3                          # first sight: baseline only
+assert f(base, idle) == (None, base)                              # same turn again: nothing new
+ev, k = f(base, {**idle, "turn": 4, "done": 4})
+assert ev == "end" and f(k, {**idle, "turn": 4, "done": 4})[0] is None   # new turn ended: once, even when dispatch asked it
+assert f(base, {**idle, "state": "busy", "turn": 4})[0] is None  # working: nothing
+assert f(base, {**idle, "turn": 4, "done": 4, "bg": 2})[0] == "end"  # its own shells still running: the turn is told anyway
+assert f(base, {**idle, "turn": 4, "done": 4, "reply": "done"})[0] == "end"  # same reply text, new turn: told (text no longer decides)
+m = f(base, {**idle, "state": "menu", "ask": 2})
+assert m[0] == "menu" and f(m[1], {**idle, "state": "menu", "ask": 2})[0] is None  # a question: once
+old = {"state": "idle", "reply": "old hook reply", "bg": 0}                   # a machine with an older hook: no numbers
+assert f(f(None, old)[1], {**old, "reply": "new reply"})[0] == "end"
+assert f(None, idle)[0] is None and f("idle:3:x", idle)[0] is None  # an old watch.json string: baseline again
 print("ok watch")
 
 # Still running: a job left running outside Claude (nohup training)
@@ -107,19 +106,22 @@ live = jn["job"]("Training started.\n`Still running: pid=%d · M3 training · 14
 assert live == {"where": "pid=%d" % os.getpid(), "pid": os.getpid(), "what": "M3 training", "eta": "14:30", "alive": True}, live
 assert jn["job"]("Still running: pid=999999999 · eval · 09:00")["alive"] is False
 assert jn["job"]("no line") == {}
-run = {**idle, "by": "dispatch", "job": live}
-assert f(base, run) == (False, "job:pid=%d" % os.getpid())       # job still running: nothing to tell, remember it
-gone = {**run, "job": {**live, "alive": False}}
-fired = f(base, gone)
-assert fired[0] and f(fired[1], gone) == (False, fired[1])       # job ended: tell the master once, even for a dispatch request
+t5 = {**idle, "turn": 5, "done": 5, "job": live}
+ev, k = f(base, t5)
+assert ev == "end" and k["job"] == "pid=%d" % os.getpid()        # the turn that left a job running: told now, job remembered
+assert f(k, t5)[0] is None                                        # job still running: nothing more
+gone = {**t5, "job": {**live, "alive": False}}
+ev, k2 = f(k, gone)
+assert ev == "job" and f(k2, gone)[0] is None                     # job ended: told once (dispatch's request too)
 two = jn["job"]("Still running: pid=999999999 · old job · 01:00\nStill running: gpu-box:pid=4242 · rsync results back · 06:10")
 assert two == {"where": "gpu-box:pid=4242", "what": "rsync results back", "eta": "06:10", "alive": None}, two  # last line wins; elsewhere: unchecked
 assert jn["job"]("Still running: ~/logs/dl.log · data download · 07:00")["alive"] is None                 # a log path: unchecked
-far = {**run, "job": two}
-assert f(base, far) == (False, "job:gpu-box:pid=4242")              # unchecked job: still working, nothing to tell
-r = f(None, {**idle, "by": "dispatch", "job": {"where": "pid=7", "alive": True, "auto": True}})[1]
-assert f(r, {**idle, "by": "dispatch", "job": {}})[0]                # an auto-found job vanished: tell the master once
-assert not f(f(r, {**idle, "by": "dispatch", "job": {}})[1], {**idle, "by": "dispatch", "job": {}})[0]
+ev, k = f(base, {**t5, "job": two})
+assert ev == "end" and k["job"] == "gpu-box:pid=4242"            # unchecked job elsewhere: the turn is still told
+auto = {**t5, "job": {"where": "pid=7", "what": "python train.py", "alive": True, "auto": True}}
+k = f(base, auto)[1]
+ev, k = f(k, {**t5, "job": {}})
+assert ev == "job" and f(k, {**t5, "job": {}})[0] is None          # an auto-found job vanished: told once
 print("ok job")
 
 # detached: a process left running from the conversation carries its CLAUDE_CODE_SESSION_ID
@@ -133,6 +135,17 @@ _t.sleep(1)
 got = dn["detached"](sid, os.getpid(), dn["ps_rows"]())
 assert len(got) == 1 and sid in got[0][1], got                     # nohup'd, reparented: caught
 os.kill(got[0][0], 15)
+# a hook's detached helper (a helper started at Stop) carries the sid too but is no job (it woke the master twice)
+hooknap = [sys.executable, "-c", "import time; time.sleep(60)", "/p/.claude/hooks/after_turn.py", "--worker", sid]
+subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *hooknap], env={**os.environ, "CLAUDE_CODE_SESSION_ID": sid})
+_t.sleep(1)
+hp = [int(l.split()[0]) for l in subprocess.run(["pgrep", "-f", "after_turn.py --worker " + sid], capture_output=True, text=True).stdout.split()]
+try:
+    assert hp and dn["detached"](sid, os.getpid(), dn["ps_rows"]()) == [], hp
+finally:
+    for x in hp:
+        os.kill(x, 15)
+print("ok detached hook helper")
 if subprocess.run(["tmux", "ls"], capture_output=True).returncode:  # no tmux server: a new one would inherit the test env
     print("ok detached (tmux case skipped: no tmux server)"); raise SystemExit
 subprocess.run(["tmux", "new-session", "-d", "-s", sid, *nap], env={**os.environ, "CLAUDE_CODE_SESSION_ID": sid}, check=True)
@@ -157,8 +170,10 @@ ask_screen = ['─────────────────────�
           '       Pick the pear.',
           '    3. Type something else',
           '  ↑/↓ to navigate · enter to select · esc to cancel']
-assert sn["state"]("p")[0] == "menu", sn["state"]("p")
-print("ok ask menu")
+assert sn["state"]("p")[0] == "unknown", sn["state"]("p")        # no hook in that pane: no screen guess
+sn["hooked"] = lambda t: {"state": "menu"}
+assert sn["state"]("p")[0] == "menu"                               # the hook says it
+print("ok no screen guess")
 
 
 # hooks: the worker's Claude writes its state; a question is not in the transcript until answered
@@ -213,3 +228,20 @@ t0 = _tw.time()
 r = subprocess.run([sys.executable, "-B", str(pathlib.Path(__file__).with_name("worker.py")), "watch", bad, "--timeout", "60"], capture_output=True, text=True, timeout=30)
 assert r.returncode != 0 and "board.json" in r.stdout and _tw.time() - t0 < 10, (r.returncode, r.stdout, r.stderr)
 print("ok watch bad folder")
+
+
+# the compaction summary is no request: a dispatch turn stays by=dispatch; an indented /clear echo is no request either
+import json as _j
+dd = {"glob": __import__("glob"), "os": os, "json": _j}
+exec(src[src.index("def doing("):src.index("def wait(")], dd)
+td = _tf.mkdtemp()
+with open(os.path.join(td, "s.jsonl"), "w") as f:
+    for e in [{"type": "user", "message": {"content": "[dispatch · m · p · 01:00 UTC+0900 · #1]\n(Sent by a dispatch Claude on the user's behalf.)\nbuild v36"}},
+              {"type": "user", "isCompactSummary": True, "isVisibleInTranscriptOnly": True, "message": {"content": "This session is being continued from a previous conversation that ran out of context."}},
+              {"type": "user", "message": {"content": "<command-name>/clear</command-name>\n            <command-message>clear</command-message>"}},
+              {"type": "assistant", "message": {"id": "a", "content": [{"type": "text", "text": "done\n\nSummary:\nv36 built"}]}}]:
+        f.write(_j.dumps(e, ensure_ascii=False) + "\n")
+dd["projdir"] = lambda t: td
+got = dd["doing"]("x")
+assert "by" not in got and got["task"] == "build v36", got   # who asked comes from the hook now
+print("ok doing compaction")

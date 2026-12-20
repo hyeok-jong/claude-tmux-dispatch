@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install tmux-dispatch for Claude Code:
 #   1. link skills/tmux-dispatch into ~/.claude/skills (the skill, worker.py and the board)
-#   2. add the state hook (scripts/state_hook.py) to the hooks in ~/.claude/settings.json: workers report their state
+#   2. add the state hook (scripts/state_hook.py) to the hooks in ~/.claude/settings.json: workers report their state;
+#      and a Stop hook (scripts/watch_check.py): a dispatch conversation may not end its turn while its watch is off
 #   3. add the board to CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json so every new session loads it
 #      (skip with --no-board; settings.json is backed up first)
 # Run it again after moving the repository. Honors CLAUDE_CONFIG_DIR.
@@ -23,18 +24,20 @@ ln -sfn "$SKILL" "$LINK"
 echo "skill:  $LINK -> $SKILL"
 
 # the state hook: a worker's own Claude writes busy / question / idle for worker.py (every machine that runs workers)
-python3 - "$CONF/settings.json" "$LINK/scripts/state_hook.py" <<'PY'
+python3 - "$CONF/settings.json" "$LINK/scripts" <<'PY'
 import json, os, shutil, sys, time
-path, hook = sys.argv[1], sys.argv[2]
+path, scripts = sys.argv[1], sys.argv[2]
 s = json.load(open(path)) if os.path.exists(path) else {}
 hooks = s.setdefault("hooks", {})
-cmd = f'if [ -f "{hook}" ]; then python3 "{hook}"; fi'
+cmd = lambda f: f'if [ -f "{scripts}/{f}" ]; then python3 "{scripts}/{f}"; fi'
 added = 0
-for event, matcher in (("PreToolUse", "AskUserQuestion"), ("PostToolUse", "*"), ("Notification", None),
-                       ("Stop", None), ("SessionStart", None), ("UserPromptSubmit", None)):
-    if any("state_hook.py" in h.get("command", "") for e in hooks.get(event, []) for h in e.get("hooks", [])):
+for event, matcher, f in (("PreToolUse", "AskUserQuestion", "state_hook.py"), ("PostToolUse", "*", "state_hook.py"),
+                          ("Notification", None, "state_hook.py"), ("Stop", None, "state_hook.py"),
+                          ("SessionStart", None, "state_hook.py"), ("UserPromptSubmit", None, "state_hook.py"),
+                          ("Stop", None, "watch_check.py")):
+    if any(f in h.get("command", "") for e in hooks.get(event, []) for h in e.get("hooks", [])):
         continue
-    entry = {"hooks": [{"type": "command", "command": cmd}]}
+    entry = {"hooks": [{"type": "command", "command": cmd(f)}]}
     if matcher:
         entry["matcher"] = matcher
     hooks.setdefault(event, []).append(entry)
@@ -48,7 +51,7 @@ tmp = path + ".tmp"
 with open(tmp, "w") as f:
     json.dump(s, f, indent=2, ensure_ascii=False); f.write("\n")
 os.replace(tmp, path)
-print(f"hook:   state hook added to {path} for {added} events (backup next to it)")
+print(f"hook:   {added} hook entries added to {path} (backup next to it)")
 PY
 
 [ "$1" = "--no-board" ] && { echo "board:  skipped (--no-board)"; exit 0; }

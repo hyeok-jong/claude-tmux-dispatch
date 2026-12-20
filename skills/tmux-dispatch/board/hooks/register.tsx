@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register } from 'claude-code'
 
-import type { Entry, Info, Question, Row, View } from '../types'
+import type { CodexRun, Entry, Info, Question, Row, View } from '../types'
 
 const PANE = 'dispatch-board'
 const POLL_MS = 20_000
@@ -90,11 +90,12 @@ export const cells = (s: string) => [...s].reduce((n, c) => n + (/[\u1100-\u115f
 
 // Now line, no model call: while working, what it was asked; once it answers, the reply's own "Summary:" lines.
 // The screen line is only the fallback (it says "Cooked for 3m" or "auto mode", not the job).
-const lastLine = (reply?: string) => (reply ?? '').trim().split('\n').pop()?.trim() ?? ''
-export const asks = (reply?: string) => /[?？]$/.test(lastLine(reply))
 type Job = NonNullable<Row['job']>
 // Idle at the prompt with background shells still running is still working.
 // ...unless those shells sat idle with no CPU for long: likely a wait loop that never ends, so ask the user to look.
+/** "Shells 2 · 23 min · CPU 0%": how many, the oldest, CPU of all (a finished reply is told at once, its shells shown) */
+export const shellLine = (sh: { min: number; cpu: number }[] = []) =>
+  sh.length ? `Shells ${sh.length} · ${Math.max(...sh.map(x => x.min))} min · CPU ${Math.round(sh.reduce((a, x) => a + x.cpu, 0) * 10) / 10}%` : ''
 export const withBg = <D extends { state: string; step?: string; bg?: number; stalled?: string }>(d: D): D =>
   d.state !== 'idle' || !d.bg ? d
     : d.stalled ? { ...d, state: 'menu' }
@@ -113,10 +114,31 @@ export const jobLine = (j: { what: string; eta?: string; alive?: boolean | null 
 }
 // Claude rests while its Still running job runs (or runs elsewhere, unchecked): the badge stays Claude's (BREAK), the label says
 // Running. status sends job {} when there is none: only a job with a name counts.
+// Codex runs a worker's Claude started, from worker.py status `codex` (plugin job records, no model call):
+// a small box inside that worker's card, one per run, no number key (dispatch cannot drive Codex directly)
+export const CODEX_COLOR = '#14b8a6' // teal: apart from Claude's orange; a drawing of our own, not OpenAI's logo
+const CODEX_TOP = '╭───╮', CODEX_BOT = '╰┬─┬╯'
+const CODEX_TYPE = ['│>_ │', '│> _│', '│>  │', '│>▌ │'] // a prompt typing while it runs
+export function codexFace(state: string | undefined, t: number): string[] {
+  return [CODEX_TOP, state === 'running' ? CODEX_TYPE[t % CODEX_TYPE.length]! : '│>✓ │', CODEX_BOT]
+}
+/** "Running · 12 min" while it runs, "Done · took 3 min" for a run that ended (kept 10 min) */
+export function codexState(c: CodexRun, now = Date.now()): string {
+  const mins = (a?: string | null, b = now) => (a ? Math.max(0, Math.floor((b - Date.parse(a)) / 60_000)) : undefined)
+  if (c.state === 'done') {
+    const m = c.ended ? mins(c.since, Date.parse(c.ended)) : undefined
+    return m == null ? 'Done' : `Done · took ${m} min`
+  }
+  const m = mins(c.since)
+  return m == null ? 'Running' : `Running · ${m} min`
+}
+/** "Codex 30d 2%" beside Claude's limits; the same 70/90 levels */
+export const codexUsageText = (u: Row['codexUsage'] = []) => (u.length ? `Codex ${u.map(x => `${x.name} ${x.pct}%`).join(' · ')}` : '')
+export const codexUsageColor = (u: Row['codexUsage'] = []) => usageColor({ five: Math.max(0, ...u.map(x => x.pct)) })
 export const running = (d: { state: string; job?: Job }) => d.state === 'idle' && !!d.job?.what && d.job.alive !== false
 // mine: this worker's ledger lines. Working: the open asked (a request typed by the user: its transcript line; woke on its own: the done of its last reply, or a later note such as "restarted, carries on").
-// Answered: the reply's Summary, else the question it ends on, else the ledger done.
-export function nowLine(d: { state: string; screen?: string[]; task?: string; reply?: string; stalled?: string; by?: string; job?: Job }, mine: Entry[] = []): string {
+// Answered: the reply's Summary, else the ledger done (a decision comes as a question screen, not a reply ending in "?").
+export function nowLine(d: { state: string; screen?: string[]; task?: string; step?: string; reply?: string; stalled?: string; by?: string; job?: Job }, mine: Entry[] = []): string {
   if (running(d)) return jobLine(d.job!)
   if (d.stalled && d.state === 'menu') return `stuck? · ${d.stalled}${d.task ? ` · ${d.task}` : ''}`
   if (d.state === 'menu') return activity(d.state, d.screen ?? [])
@@ -124,9 +146,9 @@ export function nowLine(d: { state: string; screen?: string[]; task?: string; re
   const open = asked && (!done || mine.indexOf(asked) > mine.indexOf(done)) ? asked : undefined
   const note = mine.findLast(e => e.kind === 'note')
   const since = note && (!done || mine.indexOf(note) > mine.indexOf(done)) ? note : done
-  const fallback = d.task || activity(d.state, d.screen ?? [])
+  const fallback = d.task || (d.state === 'busy' && d.step) || activity(d.state, d.screen ?? [])
   if (d.state === 'busy') return (d.by === 'user' ? d.task : open?.text ?? since?.text) || fallback
-  return replySummary(d.reply) ?? (asks(d.reply) ? `asks · ${lastLine(d.reply)}` : undefined) ?? done?.text ?? (d.task ? `done · ${d.task}` : fallback)
+  return replySummary(d.reply) ?? done?.text ?? (d.task ? `done · ${d.task}` : fallback)
 }
 
 // A question screen as text: every question (header — question) and its options numbered as choose counts them.
@@ -144,6 +166,7 @@ export const look = {
   menu: { label: ' Need! ', color: 'error' }, // a question screen: the user has something to answer
   error: { label: ' OFFLINE ', color: 'inactive' },
   checking: { label: ' CHECKING ', color: 'inactive' },
+  unknown: { label: ' NO HOOK ', color: 'inactive' }, // no state hook in that pane: run install.sh there
 } as const
 export const nowLabel = (state: string, jobRuns?: boolean) => (state === 'busy' ? 'Working' : jobRuns ? 'Running' : 'Done')
 // the label's own color, apart from the badge: Working orange, Running blue, Done green
@@ -153,7 +176,7 @@ export const labelColor = (label: string) => (label === 'Working' ? 'claude' : l
 export function activity(state: string, screen: string[]): string {
   const last = (re: RegExp) => [...screen].reverse().find(l => re.test(l))?.trim()
   if (state === 'menu') return last(/Do you want|\?\s*$/) ?? 'a question is up'
-  if (state === 'busy') return last(/…\s*\(|esc to interrupt/) ?? 'working'
+  if (state === 'busy') return 'working' // what it is on comes from the hook's step, not the screen
   // a status line ("● full $0.00 0s") also starts with ●: a dollar amount marks it
   return last(/· done /) ?? last(/^\s*●(?!.*\$\d)/) ?? 'idle'
 }
@@ -167,7 +190,7 @@ export function parseLog(md: string, names: string[]): Entry[] {
     const [, day, time, rest] = m as unknown as [string, string, string, string]
     const parts = rest.split(' · ')
     const head = parts[0] ?? ''
-    // the exact name first: "lab-survey" also starts with lab-xray's short name "lab"
+    // the exact name first: "lab-eval" also starts with lab-train's short name "lab"
     const who = names.find(n => head === n) ?? names.find(n => head.startsWith(n) || head.startsWith(short(n))) ?? ''
     const body = who ? parts.slice(1).join(' · ') : rest
     const kind = /^done/.test(body) ? 'done' : /^asked/.test(body) ? 'asked' : /^pending/.test(body) ? 'pending' : /^decided/.test(body) ? 'decided'
@@ -285,6 +308,8 @@ export const register: Register = on => {
               if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
               return { ...base, state: d.state, running: running(d),
                 activity: nowLine(d, ledger.filter(e => e.who === w.name)), reply: d.reply ?? '', usage: d.usage,
+                ...(d.bg && d.shells?.length ? { shells: shellLine(d.shells) } : {}),
+                ...(d.codex?.length ? { codex: d.codex } : {}), ...(d.codex_usage?.length ? { codexUsage: d.codex_usage } : {}),
                 ...(d.state === 'menu' && d.questions?.length ? { questions: d.questions } : {}) }
             } catch (err) {
               return { ...base, state: 'error', activity: String(err).slice(0, 120) }
@@ -347,7 +372,7 @@ export const register: Register = on => {
     // animate only while someone works or waits on a question: an idle board does not redraw
     $.clock.every(FRAME_MS, async () => {
       const now = await read($, rows)
-      if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu')) await update($, tick, n => (n + 1) % 1000)
+      if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu' || r.codex?.some(c => c.state === 'running'))) await update($, tick, n => (n + 1) % 1000)
     })
 
     return next(e)
@@ -428,7 +453,8 @@ export const register: Register = on => {
     const Used = ({ name }: { name: string }) => {
       const u = raw.find(x => x.name === name)?.usage
       const s = usageText(u)
-      return s ? <Text color={usageColor(u)}> · {s}</Text> : null
+      const cu = raw.find(x => x.name === name)?.codexUsage, cs = codexUsageText(cu)
+      return s || cs ? <Text>{s ? <Text color={usageColor(u)}> · {s}</Text> : null}{cs ? <Text color={codexUsageColor(cu)}> · {cs}</Text> : null}</Text> : null
     }
     const Meta = ({ name }: { name: string }) => density >= 2 ? (
       <Box flexDirection="column">
@@ -619,7 +645,7 @@ export const register: Register = on => {
           // shortcut: counts cells, not word breaks, so a word-wrapped line can run one row past the tree; fine for a guide line
           const nowText = `${nowLabel(r.state, r.running)}   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
           const nowRows = Math.max(1, Math.ceil(cells(nowText) / Math.max(10, cols - 8 - (showMascot ? 10 : 0))))
-          const height = 2 + 1 + metaRows + nowRows
+          const height = 2 + 1 + metaRows + nowRows + (r.shells ? 1 : 0) + (r.codex?.length ?? 0) * 5
           const isLast = i === list.length - 1
           if (density === 0) {
             return (
@@ -633,6 +659,8 @@ export const register: Register = on => {
                     <Text bold>{lead ? '★ ' : ''}{r.name} </Text>
                     <Text inverse color={color}>{look[r.state].label}</Text>
                     <Text> {pending?.from ? `${short(pending.from)}→ ` : ''}{r.activity}</Text>
+                    {r.shells ? <Text color="suggestion"> └ {r.shells}</Text> : null}
+                    {(r.codex ?? []).map(c => <Text color={CODEX_COLOR}> └ Codex {c.kind} · {c.title} · {codexState(c)}</Text>)}
                   </Text>
                 </Button>
               </Box>
@@ -666,6 +694,19 @@ export const register: Register = on => {
                       {pending?.from ? <Arrow en={pending} /> : <Text />}
                       <Text>{r.activity || '-'}</Text>
                     </Text>
+                    {r.shells ? <Text wrap="truncate-end" color="suggestion">└ {r.shells}</Text> : null}
+                    {(r.codex ?? []).map(c => (
+                      <Box marginLeft={2} borderStyle="round" borderColor={CODEX_COLOR} paddingX={1} gap={1}>
+                        <Box flexDirection="column" flexShrink={0}>
+                          {codexFace(c.state, t).map(line => <Text color={CODEX_COLOR}>{line}</Text>)}
+                        </Box>
+                        <Box flexDirection="column" flexShrink={1} minWidth={0}>
+                          <Text wrap="truncate-end"><Text color={CODEX_COLOR} bold>Codex {c.kind}</Text></Text>
+                          <Text wrap="truncate-end">{c.title || '-'}</Text>
+                          <Text color={c.state === 'done' ? 'success' : CODEX_COLOR}>{codexState(c)}</Text>
+                        </Box>
+                      </Box>
+                    ))}
                   </Box>
                 </Box>
               </Button>

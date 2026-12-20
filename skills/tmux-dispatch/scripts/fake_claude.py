@@ -1,0 +1,173 @@
+"""A stand-in Claude Code for test_regressions.py: runs in a tmux pane, fires the real state_hook.py at the same moments
+Claude Code does, writes a transcript like Claude Code's, and draws an input box between ─── rules.
+The last line of each request is a command: SLEEP n · ASK k · PERM · BG n (wakes itself with a task notice after n s) ·
+WAKESTOP n (wakes with a Stop only) · JOB n (a detached process with the session id) · TMUXJOB n (in a new tmux session,
+reported by a Still running line) · SHELL n (a background shell under Claude) · HOOKHELPER (a hook helper left at Stop) ·
+INNER (a claude -p inside fires a Stop) · COMPACT (a compaction summary) · /exit. Esc stops a turn without a Stop hook.
+FAKE_SWALLOW=1: the first Enter is swallowed (a slow remote pane)."""
+import datetime, json, os, re, select, subprocess, sys, termios, time, tty, uuid
+
+HOOK = os.environ["FAKE_HOOK"]
+if "--inner" in sys.argv:  # a `claude -p` run inside the worker: its own hooks fire with the pane's TMUX_PANE
+    subprocess.run([sys.executable, HOOK], input=json.dumps({"hook_event_name": "Stop", "session_id": "inner"}), text=True)
+    sys.exit(0)
+sid = str(uuid.uuid4())
+proj = os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
+os.makedirs(proj, exist_ok=True)
+tr = os.path.join(proj, sid + ".jsonl")
+fd = sys.stdin.fileno()
+old = termios.tcgetattr(fd)
+tty.setcbreak(fd)
+swallow = os.environ.get("FAKE_SWALLOW") == "1"
+wake = []  # (at, how)
+
+
+def hook(ev, **kw):
+    subprocess.run([sys.executable, HOOK], input=json.dumps({"hook_event_name": ev, "session_id": sid, "cwd": os.getcwd(), **kw}), text=True)
+
+
+def log(**e):
+    e["timestamp"] = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+    with open(tr, "a") as f:
+        f.write(json.dumps(e, ensure_ascii=False) + "\n")
+
+
+def box(text="", hint=""):
+    print("\n" + "─" * 40 + "\n❯ " + (hint or text.replace("\n", " ")) + "\n" + "─" * 40, flush=True)
+
+
+def getc(timeout=None):
+    r, _, _ = select.select([fd], [], [], timeout)
+    return os.read(fd, 4096).decode(errors="replace") if r else None
+
+
+queued = []
+
+
+def work(secs):
+    """Busy for secs; Esc ends it (False). Typed meanwhile = queued, shown as Claude shows it."""
+    end = time.time() + secs
+    while time.time() < end:
+        c = getc(0.2)
+        if c and "\x1b" in c:
+            return False
+        if c:
+            queued.append(c)
+            box(hint="Press up to edit queued messages")
+    return True
+
+
+def reply(text):
+    rid = uuid.uuid4().hex
+    log(type="assistant", message={"id": rid, "role": "assistant", "content": [{"type": "text", "text": text}]})
+    log(type="system", subtype="turn_duration", durationMs=1)
+    print(text, flush=True)
+    hook("Stop")
+    box()
+
+
+def interrupted():
+    log(type="user", message={"role": "user", "content": [{"type": "text", "text": "[Request interrupted by user]"}]})
+    print("Interrupted", flush=True)
+    box()
+
+
+def detach(argv, env_sid=True):
+    env = dict(os.environ, **({"CLAUDE_CODE_SESSION_ID": sid} if env_sid else {}))
+    subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *argv], env=env)
+
+
+def answer(n):
+    """Wait for n digits (+ Enter when several, the Submit tab); Esc = interrupted."""
+    got = ""
+    while len(got) < n:
+        c = getc() or ""
+        if "\x1b" in c:
+            return None
+        got += "".join(x for x in c if x.isdigit())
+    if n > 1:
+        while "\r" not in (c := getc() or "") and "\n" not in c:
+            pass
+    return got
+
+
+def turn(prompt):
+    hook("UserPromptSubmit", prompt=prompt)
+    log(type="user", message={"role": "user", "content": prompt})
+    w = (prompt.strip().splitlines() or [""])[-1].split()
+    cmd, n = (w[0] if w else ""), (int(w[1]) if len(w) > 1 and w[1].isdigit() else 0)
+    if cmd == "/exit":
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        sys.exit(0)
+    if cmd == "SLEEP" and not work(n):
+        return interrupted()
+    if cmd == "ASK":
+        qs = [{"question": f"q{i}?", "header": f"h{i}", "options": [{"label": "A"}, {"label": "B"}]} for i in range(n or 1)]
+        hook("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": qs})
+        hook("Notification", notification_type="permission_prompt", message="Claude needs your input")
+        print("\n".join(f"{q['question']}\n❯ 1. A\n  2. B" for q in qs) + "\nEnter to select · Esc to cancel", flush=True)
+        got = answer(len(qs))
+        if got is None:
+            return interrupted()
+        hook("PostToolUse", tool_name="AskUserQuestion")
+        return reply(f"chose {got}\n\nSummary:\nchose {got}")
+    if cmd == "PERM":
+        hook("Notification", notification_type="permission_prompt", message="Claude needs your permission to use Bash")
+        print("Do you want to proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel", flush=True)
+        if answer(1) is None:
+            return interrupted()
+        hook("PostToolUse", tool_name="Bash")
+    if cmd in ("BG", "WAKESTOP"):
+        wake.append((time.time() + n, cmd))
+    if cmd == "JOB":
+        detach([sys.executable, "-c", f"import time; time.sleep({n})", "fakejob"])
+    if cmd == "SHELL":
+        subprocess.Popen(["sh", "-c", f": ~/.claude/shell-snapshots/fake.sh; sleep {n}; true"])  # two commands: sh stays, as Claude's do
+    if cmd == "INNER":
+        subprocess.run([sys.executable, __file__, "--inner"])
+        if not work(3):
+            return interrupted()
+    if cmd == "COMPACT":
+        log(type="user", isCompactSummary=True, message={"role": "user", "content": "This session is being continued from a previous conversation."})
+    extra = ""
+    if cmd == "TMUXJOB":
+        name = "fakejob-" + uuid.uuid4().hex[:6]
+        subprocess.run(["tmux", "new-session", "-d", "-s", name, f"sleep {n}"])
+        pid = subprocess.run(["tmux", "display", "-p", "-t", name, "#{pane_pid}"], capture_output=True, text=True).stdout.strip()
+        extra = f"\nStill running: pid={pid} · fake job · 23:59"
+    reply(f"done {cmd}{extra}\n\nSummary:\n{cmd or 'ok'} done")
+    if cmd == "HOOKHELPER":
+        detach([sys.executable, "-c", "import time; time.sleep(8)", "/x/.claude/hooks/after_turn.py", "--worker"])
+
+
+hook("SessionStart")
+box()
+buf = ""
+while True:
+    due = min((a for a, _ in wake), default=None)
+    if queued:  # a message typed while busy runs as the next turn
+        buf, queued[:] = "".join(queued), []
+    timeout = 0.3 if buf.endswith(("\r", "\n")) else (max(0, due - time.time()) if due else None)
+    c = getc(timeout)
+    if c is None and due and time.time() >= due and not buf.strip():
+        _, how = wake.pop(0)
+        if how == "BG":  # a background task's notice comes in as a prompt
+            hook("UserPromptSubmit", prompt="<task-notification>\n<status>completed</status>\n</task-notification>")
+        log(type="user", message={"role": "user", "content": "<task-notification>done</task-notification>"})
+        reply("background job finished\n\nSummary:\nbackground done")
+        continue
+    if c is None:
+        if buf.endswith(("\r", "\n")):
+            if swallow:
+                swallow = False
+                box(buf)
+                buf = buf.rstrip("\r\n") + " "
+                continue
+            p, buf = buf.replace("\x1b", "").strip(), ""
+            if p:
+                turn(p)
+        continue
+    if c.replace("\x1b", "").strip() == "" and "\x1b" in c:
+        continue  # Esc at the prompt does nothing
+    buf += c.replace("\x15", "")  # C-u
+    box(buf)

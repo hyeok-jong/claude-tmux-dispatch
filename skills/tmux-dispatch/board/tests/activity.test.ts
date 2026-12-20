@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import { activity } from '../hooks/register'
 
 test('picks the line that says what the worker is doing', async () => {
-  expect(activity('busy', ['● text', '· Sprouting… (45s · thinking)', '❯'])).toBe('· Sprouting… (45s · thinking)')
+  expect(activity('busy', ['● text', '· Sprouting… (45s · thinking)', '❯'])).toBe('working')   // no screen guess: the hook's step says what
   expect(activity('idle', ['✻ Sautéed for 28s · done 1:37 AM', '❯'])).toBe('✻ Sautéed for 28s · done 1:37 AM')
   expect(activity('menu', ['Do you want to run this?', '❯ 1. Yes'])).toBe('Do you want to run this?')
 })
@@ -68,8 +68,8 @@ test('Now: working shows what was asked, answered shows the reply Summary, a men
   expect(nowLine({ state: 'idle', screen: ['✻ Sautéed for 28s · done 1:37 AM'] })).toBe('✻ Sautéed for 28s · done 1:37 AM')
 })
 
-test('idle Now says when the worker is asking you something', async () => {
-  expect(nowLine({ state: 'idle', task: 'fix bug', reply: 'Fixed.\n\nRelease 0.14.67-beta?' })).toBe('asks · Release 0.14.67-beta?')
+test('a reply ending in ? is not read as a question', async () => {
+  expect(nowLine({ state: 'idle', task: 'fix bug', reply: 'Fixed.\n\nRelease 0.14.67-beta?' })).toBe('done · fix bug')   // a reply ending in ? is no question
 })
 
 import { arrange } from '../hooks/register'
@@ -121,7 +121,7 @@ test('the usage line worker.py reads', async () => {
 
 import { cells } from '../hooks/register'
 test('a ledger line goes to the worker with that exact name before one sharing its short name', () => {
-  expect(parseLog('- 2026-01-05 03:11 · lab-survey · note: carries on', ['lab-xray', 'lab-survey'])[0]?.who).toBe('lab-survey')
+  expect(parseLog('- 2026-01-05 03:11 · lab-eval · note: carries on', ['lab-train', 'lab-eval'])[0]?.who).toBe('lab-eval')
 })
 test('cells counts Hangul as two terminal columns', () => {
   expect(cells('Now 학습')).toBe(8)
@@ -158,27 +158,27 @@ import { openDecisions, decisionLine } from '../hooks/register'
 test("dispatch's pending lines stay open until a decided line names the same thing", () => {
   const md = [
     '- 2026-01-05 05:00 · dispatch · pending: when to release',
-    '- 2026-01-05 05:01 · dispatch · pending: survey model',
+    '- 2026-01-05 05:01 · dispatch · pending: eval model',
     '- 2026-01-05 05:02 · web · note: pending: not dispatch',
     '- 2026-01-05 05:03 · dispatch · decided: when to release → tomorrow',
   ].join('\n')
   const list = parseLog(md, ['web', 'dispatch'])
   expect(list.map(e => e.kind)).toEqual(['pending', 'pending', 'note', 'decided'])
-  expect(openDecisions(list)).toEqual(['survey model'])
-  expect(decisionLine(openDecisions(list))).toBe('1 pending · survey model')
-  expect(openDecisions(list.slice(0, 2))).toEqual(['when to release', 'survey model'])
+  expect(openDecisions(list)).toEqual(['eval model'])
+  expect(decisionLine(openDecisions(list))).toBe('1 pending · eval model')
+  expect(openDecisions(list.slice(0, 2))).toEqual(['when to release', 'eval model'])
 })
 
 import { openJobs, jobsLine, dispatchNow } from '../hooks/register'
 test("dispatch's job lines stay open until a job done names the same thing; several at once, late? each", () => {
   const md = [
-    '- 2026-12-20 15:00 · dispatch · job: fetching checkpoints · 15:40',
-    '- 2026-12-20 15:01 · dispatch · job: copying data · 16:10',
-    '- 2026-12-20 15:02 · dispatch · job: finished one · 15:05',
-    '- 2026-12-20 15:05 · xray · note: job: not dispatch · 15:00',
-    '- 2026-12-20 15:06 · dispatch · job done: finished one',
+    '- 2026-01-05 15:00 · dispatch · job: fetching checkpoints · 15:40',
+    '- 2026-01-05 15:01 · dispatch · job: copying data · 16:10',
+    '- 2026-01-05 15:02 · dispatch · job: finished one · 15:05',
+    '- 2026-01-05 15:05 · gpu · note: job: not dispatch · 15:00',
+    '- 2026-01-05 15:06 · dispatch · job done: finished one',
   ].join('\n')
-  const list = parseLog(md, ['xray', 'dispatch'])
+  const list = parseLog(md, ['gpu', 'dispatch'])
   expect(list.map(e => e.kind)).toEqual(['job', 'job', 'job', 'note', 'job done'])
   const jobs = openJobs(list)
   expect(jobs).toEqual([{ what: 'fetching checkpoints', eta: '15:40' }, { what: 'copying data', eta: '16:10' }])
@@ -199,4 +199,28 @@ test('a Need! card shows every question and option from the state hook, numbered
     '1/2 Format — Which format should the results file use?\n  1. Existing CSV (Recommended) — one row per run\n  2. Wait for the other server\n\n' +
     '2/2 Subsets — Which subsets should it cover? (several allowed)\n  1. test\n  2. all')
   expect(questionText([{ question: 'Run it?', options: [{ label: 'Yes' }] }])).toBe('Run it?\n  1. Yes')   // one question: no 1/1
+})
+
+import { codexFace, codexState, codexUsageText, codexUsageColor } from '../hooks/register'
+test('a Codex run is a small box in its worker card: moving prompt while it runs, ✓ and Done after', async () => {
+  const now = Date.parse('2026-01-05T05:12:00Z')
+  expect(codexState({ kind: 'coding', state: 'running', since: '2026-01-05T05:00:00Z' }, now)).toBe('Running · 12 min')
+  expect(codexState({ kind: 'review', state: 'done', since: '2026-01-05T05:00:00Z', ended: '2026-01-05T05:03:30Z' }, now)).toBe('Done · took 3 min')
+  expect(codexState({ kind: 'review', state: 'done' }, now)).toBe('Done')
+  expect(codexFace('running', 0)[1]).not.toBe(codexFace('running', 1)[1])   // it moves while running
+  expect(codexFace('done', 0)).toEqual(codexFace('done', 3))                  // still once done
+  expect(codexFace('done', 0)[1]).toContain('✓')
+})
+test('Codex limits sit beside Claude\'s, same 70/90 colors', async () => {
+  expect(codexUsageText([{ name: '30d', pct: 2 }])).toBe('Codex 30d 2%')
+  expect(codexUsageText([{ name: '5h', pct: 75 }, { name: 'Week', pct: 10 }])).toBe('Codex 5h 75% · Week 10%')
+  expect(codexUsageText([])).toBe('')
+  expect([codexUsageColor([{ name: '30d', pct: 2 }]), codexUsageColor([{ name: '5h', pct: 75 }]), codexUsageColor([{ name: '5h', pct: 95 }])]).toEqual(['success', 'warning', 'error'])
+})
+
+import { shellLine } from '../hooks/register'
+test('Claude\'s own shells left after its reply: one line with count, oldest age and CPU', async () => {
+  expect(shellLine([{ min: 23, cpu: 0 }])).toBe('Shells 1 · 23 min · CPU 0%')
+  expect(shellLine([{ min: 3, cpu: 12.5 }, { min: 40, cpu: 0.2 }])).toBe('Shells 2 · 40 min · CPU 12.7%')
+  expect(shellLine([])).toBe('')
 })

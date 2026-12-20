@@ -39,8 +39,8 @@ assert "state === 'busy' ? 'Working' : running ? 'Running' : 'Done'" in page and
 assert ".lines dt.l-working { color: var(--claude); }" in page and "l-${k.toLowerCase()}" in page
 assert "idle: ['Break'" in page and "menu: ['Need!'" in page and "busy: ['Working'" in page   # Claude's badge: WORKING or BREAK
 # dispatch's open decisions come through board-state.json and the page shows them on the dispatch card
-open(state, "w").write(json.dumps({"rows": [], "decisions": ["survey model"]}))
-assert req("/api/state")[1]["decisions"] == ["survey model"]
+open(state, "w").write(json.dumps({"rows": [], "decisions": ["eval model"]}))
+assert req("/api/state")[1]["decisions"] == ["eval model"]
 assert "data.decisions ?? []" in page and "(k === 'menu' ? decisions.length : 0)" in page
 # dispatch's open jobs come through board-state.json: Running label, Now line, running count
 open(state, "w").write(json.dumps({"rows": [], "jobs": ["fetching checkpoints · 15:40 · late?"]}))
@@ -49,10 +49,15 @@ assert "data.jobs ?? []" in page and "running: jobs.length > 0" in page and "`${
 assert "cards.filter(c => c.running).length + jobs.length" in page
 # a Need! card shows the whole question and its options from the state hook, through board-state.json
 qs = [{"header": "Format", "question": "Which format?", "options": [{"label": "Existing CSV", "description": "one row per run"}]}]
-open(state, "w").write(json.dumps({"rows": [{"name": "lab-xray", "state": "menu", "questions": qs}]}))
+open(state, "w").write(json.dumps({"rows": [{"name": "lab-train", "state": "menu", "questions": qs}]}))
 assert req("/api/state")[1]["rows"][0]["questions"] == qs
 assert "questions: r.questions" in page and "state === 'menu' && questions?.length" in page and "'Question'" in page
 qt = page[page.index("const questionText"):page.index("function card(")]
 assert "${j + 1}. ${o.label}" in qt and "${i + 1}/${qs.length}" in qt   # same text as the pane's questionText
+assert "shells: r.shells" in page and "lines.push(['└ Shells'" in page   # shells left after a reply
+# Codex runs: a teal box per run in the worker card, no number; Codex limits beside Claude's
+assert "...(codex ?? []).map(codexBox)" in page and "codexUsage: r.codexUsage" in page and "--t: #14b8a6" in page
+assert "`Running · ${m} min`" in page and "`Done · took ${m} min`" in page and "'│>✓ │'" in page
+assert "`Codex ${u.map(x => `${x.name} ${x.pct}%`).join(' · ')}`" in page and "top >= 90 ? ' danger' : top >= 70 ? ' warn'" in page
 srv.shutdown()
 print("ALL PASS")
