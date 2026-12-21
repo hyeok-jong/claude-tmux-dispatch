@@ -38,6 +38,24 @@ test('the mascot walks only while busy', async () => {
   expect(mascot('busy', 0).length).toBe(3)
 })
 
+import { iconOf, motion } from '../hooks/register'
+
+test('board.json icon: claude unless it says motion or none', async () => {
+  expect([undefined, 'claude', 'motion', 'none', 'cat', 3].map(iconOf)).toEqual(['claude', 'claude', 'motion', 'none', 'claude', 'claude'])
+  expect(mascot('idle', 0)).toEqual([' ▐▛███▛█ ', '▝▜██████▀', ' ▝▝   ▝▝ '])   // the default picture stays as it was
+})
+
+test('motion drawings are 3 lines of 10 cells in every frame; the coffee turns every 8 ticks', async () => {
+  for (const st of ['busy', 'menu', 'idle', 'error']) for (let t = 0; t < 1000; t++)
+    expect(motion(st, t).map(line => cells(line.map(([s]) => s).join('')))).toEqual([10, 10, 10])
+  expect(motion('busy', 0)).not.toEqual(motion('busy', 1))
+  expect(motion('menu', 0)).not.toEqual(motion('menu', 1))
+  expect(motion('idle', 0)).toEqual(motion('idle', 7))
+  expect(motion('idle', 0)).not.toEqual(motion('idle', 8))
+  expect(motion('idle', 0)).not.toEqual(motion('idle', 40))   // the idle board's step
+  expect(motion('error', 0)).toEqual(motion('error', 5))
+})
+
 import { shortModel } from '../hooks/register'
 
 test('model ids read short', async () => {
@@ -256,4 +274,20 @@ test('Claude\'s own shells left after its reply: one line with count, oldest age
   expect(shellLine([{ min: 23, cpu: 0 }])).toBe('Shells 1 · 23 min · CPU 0%')
   expect(shellLine([{ min: 3, cpu: 12.5 }, { min: 40, cpu: 0.2 }])).toBe('Shells 2 · 40 min · CPU 12.7%')
   expect(shellLine([])).toBe('')
+})
+
+import { codexLeftText, shareCodex } from '../hooks/register'
+test('one Codex account shows one number on every card, used and left in the box', async () => {
+  const row = (name: string, codexUsage?: { name: string; pct: number; reset?: number; at?: number }[]) => ({ name, role: '', state: 'idle', activity: '', checkedAt: 0, codexUsage }) as never
+  const pct = (list: { codexUsage?: { pct: number }[] }[]) => list.map(r => r.codexUsage?.map(u => u.pct))
+  const u = (p: number, at?: number, reset = 1_800_378_311, name = '30d') => [{ name, pct: p, reset, at }]
+  const list = [row('mac', u(17, 100)), row('gpu', u(20, 200)), row('far', u(25, 300)), row('none')]
+  expect(pct(shareCodex(list))).toEqual([[25], [25], [25], undefined])
+  expect(pct(shareCodex(list.slice(0, 2), shareCodex(list)))).toEqual([[25], [25]])                        // the newest machine dropped out
+  expect(pct(shareCodex([row('a', u(20, 300)), row('b', u(25))]))).toEqual([[25], [25]])                   // a time is missing: the highest
+  expect(pct(shareCodex([row('a', u(17, 1)), row('b', u(90, 2, 1_800_400_000)), row('c', u(60, 3, 1_800_378_311, 'Week'))]))).toEqual([[17], [90], [60]]) // other account, other window
+  const now = Date.parse('2026-12-21T20:50:00+09:00')
+  expect(codexLeftText(u(25), now)).toBe('30d 25% used · 75% left (1/20)')
+  expect(codexLeftText([{ name: '5h', pct: 100 }, { name: 'Week', pct: 9 }])).toBe('5h 100% used · 0% left')
+  expect(codexLeftText([])).toBe('')
 })

@@ -479,6 +479,7 @@ printf '%s' "$PROMPT" | ssh -o BatchMode=yes gpu-box \
 | `workers[].pane` | tmux 대상 `세션:창.칸` |
 | `workers[].project` | 폴더 이름 대신 보일 이름 (선택) |
 | `groups[]` | `name`, `lead`, `workers` (선택) |
+| `icon` | 카드 그림: `claude`(기본), `motion`(CPU 칩·물음표·커피), `none`(그림 없음) (선택) |
 
 ### 카드 상태
 
@@ -528,7 +529,7 @@ Claude Code가 보여 주는 입력 제안이지 메시지가 아닙니다. `wor
 백그라운드 명령이 30분 넘게 아무것도 안 하고 있습니다. 조건이 끝내 참이 되지 않는 대기 루프인 경우가 많습니다(예: 자기 자신을 찾는 `pgrep -f`). 무엇을 기다리는지 일꾼에게 묻거나 `esc`로 멈추세요.
 
 **현황판이 안 뜸**
-`dispatch/board.json`이 있는 폴더에서만, 그리고 `install.sh` 뒤 새로 켠 대화에서만 뜹니다. `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`를 보거나 `claude --plugin-dir <저장소>/skills/tmux-dispatch/board`로 켜 보세요. `/clear`로는 mod 코드가 다시 읽히지 않으니 `claude --continue`로 다시 켜세요.
+`dispatch/board.json`이 있는 폴더에서만, 그리고 `install.sh` 뒤 새로 켠 대화에서만 뜹니다. `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`를 보거나 `claude --plugin-dir <저장소>/skills/tmux-dispatch/board`로 켜 보세요. 현황판 코드를 고쳤는데 예전 화면 그대로면 `claude --continue`로 다시 켜세요.
 
 **카드에 `5h · Week` 숫자가 없음**
 그 일꾼 기계에서도 현황판 플러그인이 불려야 합니다(그것이 `~/.claude/dispatch-usage`를 씀). 또 구독 요금제 계정이어야 합니다. API 키 대화는 한도 값을 주지 않습니다.

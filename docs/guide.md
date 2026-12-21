@@ -479,6 +479,7 @@ Grouped cards sit together under the group name; the lead gets a ★. Hotkey num
 | `workers[].pane` | tmux target `session:window.pane` |
 | `workers[].project` | label to show instead of the folder name (optional) |
 | `groups[]` | `name`, `lead`, `workers` (optional) |
+| `icon` | card picture: `claude` (default), `motion` (CPU, question mark, coffee) or `none` (optional) |
 
 ### Card states
 
@@ -528,7 +529,7 @@ By design. Answer with `choose` (the dispatch asks you first); the end comes thr
 A background command has done nothing for over 30 minutes; often a polling loop whose condition never comes true (for example `pgrep -f` matching itself). Ask the worker what it is waiting for, or stop it with `esc`.
 
 **The board does not appear**
-It opens only in a folder with `dispatch/board.json`, and only in sessions started after `install.sh`. Check `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, or start with `claude --plugin-dir <repo>/skills/tmux-dispatch/board`. `/clear` doesn't reload mod code; restart with `claude --continue`.
+It opens only in a folder with `dispatch/board.json`, and only in sessions started after `install.sh`. Check `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, or start with `claude --plugin-dir <repo>/skills/tmux-dispatch/board`. If you changed the board's code and the pane still shows the old one, restart with `claude --continue`.
 
 **No `5h · Week` numbers on a card**
 That worker's machine must load the board plugin too (it writes `~/.claude/dispatch-usage`), and the account must be on a subscription plan; API-key sessions report no limits.

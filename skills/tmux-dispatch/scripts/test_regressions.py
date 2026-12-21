@@ -2,6 +2,7 @@
 of its own (test_tmux.py; each case closes its windows), a temporary HOME and dispatch folder, the real worker.py / state_hook.py / watch_check.py. Touches no real
 worker. Run: python3 -B test_regressions.py [name ...]   -> one line per case, a table at the end; exit 1 if any failed."""
 import json, os, shutil, subprocess, sys, tempfile, time, uuid
+from concurrent.futures import ThreadPoolExecutor
 import test_tmux
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -201,7 +202,6 @@ def r_menu_ask():
 @case('same tmux buffer name: parallel sends failed', '', 'ask into two panes at once')
 def r_parallel():
     a, b = open_pane("para"), open_pane("parb"); settle()
-    from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(2) as ex:
         rs = list(ex.map(lambda p: ask(p, "SLEEP 1"), [a, b]))
     assert all(c == 0 and r.get("sent") for c, r in rs), rs
@@ -480,11 +480,11 @@ def r_codex_done_usage():
     rl = lambda pct, m, reset: {"used_percent": pct, "window_minutes": m, "resets_at": reset}
     with open(rd + "/rollout-x.jsonl", "w") as f:
         f.write(json.dumps({"payload": {"rate_limits": {"primary": rl(1.0, 300, time.time() - 5), "secondary": rl(9.0, 10080, time.time() + 9)}}}) + "\n")
-        f.write(json.dumps({"payload": {"rate_limits": {"primary": rl(72.4, 300, time.time() + 99), "secondary": rl(5.0, 43200, time.time() - 1)}}}) + "\n")
+        f.write(json.dumps({"timestamp": "2026-12-21T07:32:43.510Z", "payload": {"rate_limits": {"primary": rl(72.4, 300, time.time() + 99), "secondary": rl(5.0, 43200, time.time() - 1)}}}) + "\n")
     try:
         d = status(p)
         assert d["codex"] == [] and [c["id"] for c in d["codex_log"]] == ["r-new", "r-old"], d   # the box goes at once, the record stays
-        assert [(u["name"], u["pct"]) for u in d["codex_usage"]] == [("5h", 72)], d["codex_usage"]  # the last line wins, a past reset is dropped
+        assert [(u["name"], u["pct"], u["at"]) for u in d["codex_usage"]] == [("5h", 72, 1797838363.51)], d["codex_usage"]  # the last line wins, a past reset is dropped
         ev = events(8, quiet=3)  # the watch knew this worker: a run that ended since is told though never seen running, an older one is not
         assert [(e["event"], e["codex_done"]) for e in ev] == [("codex", ["new"])], ev
     finally:
@@ -577,21 +577,44 @@ NOT = [("the probe itself over SSH and docker", "", "real server panes are left 
        ("a --model alias resolved to an old model", "", "a rule (use the full name), not code"),
        ("old numbers from notes handed to a worker as fact", "", "a rule (the worker counts), not code")]
 
+AT_ONCE = 8  # cases at the same time; each is its own process, so its own folders, tmux server and TAG
+
+
+def run_here(r):
+    t0 = time.time()
+    try:
+        r[3](); r[4] = "pass"
+    except Exception as e:
+        r[4], r[5] = "FAIL", f"{type(e).__name__}: {str(e)[:300]}"
+    finally:
+        test_tmux.end_sessions(); panes.clear()
+        subprocess.run(["pkill", "-f", TAG], capture_output=True)
+    print(f"{r[4]}  {r[0]}  ({time.time() - t0:.0f}s) {r[5]}", flush=True)
+
+
+def run_apart(r):
+    """The case in a process of its own; anything but a clean pass line and exit 0 is a failure, never run again."""
+    c = subprocess.run([sys.executable, "-B", os.path.abspath(__file__), r[3].__name__], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    line = c.stdout.split("\n| fault |")[0].strip()
+    r[4] = "pass" if c.returncode == 0 and line.startswith("pass") else "FAIL"
+    if r[4] == "FAIL":
+        r[5] = line.partition("s) ")[2] or (line + c.stderr)[-300:]
+    print(line if line.startswith(r[4]) else f"{r[4]}  {r[0]}  {r[5]}", flush=True)
+
+
 if __name__ == "__main__":
     pick = sys.argv[1:]
+    todo = [r for r in RESULTS if not pick or r[3].__name__ in pick]
     try:
-        for r in RESULTS:
-            if pick and r[3].__name__ not in pick:
-                continue
-            t0 = time.time()
-            try:
-                r[3](); r[4] = "pass"
-            except Exception as e:
-                r[4], r[5] = "FAIL", f"{type(e).__name__}: {str(e)[:300]}"
-            finally:
-                test_tmux.end_sessions(); panes.clear()
-                subprocess.run(["pkill", "-f", TAG], capture_output=True)
-            print(f"{r[4]}  {r[0]}  ({time.time() - t0:.0f}s) {r[5]}", flush=True)
+        if len(todo) == 1:
+            run_here(todo[0])
+        else:
+            with ThreadPoolExecutor(AT_ONCE) as ex:
+                try:
+                    list(ex.map(run_apart, todo))
+                except BaseException:  # stopped: start no more, those running clean up after themselves
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    raise
     finally:
         shutil.rmtree(TMP, ignore_errors=True)
     print("\n| fault | seen | how tested | result | note |\n|---|---|---|---|---|")

@@ -52,6 +52,7 @@
 
   .card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-m);
     padding: 14px 16px; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 14px; }
+  .card.noart { grid-template-columns: minmax(0, 1fr); }
   .body { display: grid; gap: 10px; min-width: 0; }
   .mascot { margin: 2px 0 0; font: 12px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--c); letter-spacing: 0; }
   .card.waiting { border-color: color-mix(in srgb, var(--waiting) 50%, var(--line)); }
@@ -157,12 +158,39 @@ const shortModel = id => {
 const BODY = [' ▐▛███▛█ ', '▝▜██████▀'], BLINK = [' ▐█████▛█', '▝▜██████▀']
 const LEGS = [' ▝▝   ▝▝ ', ' ▝▘   ▝▘ ', ' ▘▘   ▘▘ ', ' ▘▝   ▘▝ ']
 const mascot = (state, t) => (state === 'busy' ? [...BODY, LEGS[t % 4]] : state === 'menu' && t % 4 >= 2 ? [...BLINK, LEGS[0]] : [...BODY, LEGS[0]]).join('\n')
+// board.json "icon", through board-state.json: "motion" draws these instead, "none" nothing (register.tsx motion)
+const GRAY = '#8a8a8a', DIM = 'var(--line)'
+const row = (s, c) => [...s].reduce((out, ch, i) => {
+  const color = typeof c === 'string' ? c : c[i], last = out[out.length - 1]
+  if (last?.[1] === color) last[0] += ch
+  else out.push([ch, color])
+  return out
+}, [])
+const CORE = [DIM, '#875f00', '#af5f00', '#ff8700', '#ff0000', '#ff8700', '#af5f00', '#875f00']
+function motion(state, t) {
+  if (state === 'menu') {
+    const d = [0, 1, 2, 3, 4, 3, 2, 1][t % 8]
+    return ['▄▀▀▄', '  ▄▀', '  ▄ '].map(s => row((' '.repeat(d) + s).padEnd(10), '#ff0000'))
+  }
+  if (state === 'idle') return [row(Math.floor(t / 8) % 2 ? '   ( (    ' : '    ) )   ', 'var(--ink-soft)'), row(' ▐████▌▚  ', GRAY), row('  ▜██▛▀   ', GRAY)]
+  const on = state === 'busy', f = t * 2
+  const pins = Array.from({ length: 16 }, (_, i) => (on && (f - i + 16) % 16 < 3 ? '#ffd700' : DIM))
+  const core = on ? CORE[Math.floor(f / 3) % 8] : DIM
+  return [
+    row(' ▖▖▖▖▖▖▖▖ ', [DIM, ...pins.slice(0, 8), DIM]),
+    row('▐██▓▓▓▓██▌', [GRAY, GRAY, GRAY, core, core, core, core, GRAY, GRAY, GRAY]),
+    row(' ▘▘▘▘▘▘▘▘ ', [DIM, ...pins.slice(8).reverse(), DIM]),
+  ]
+}
+const motionEls = (state, t) => motion(state, t).flatMap((line, i) => [i ? '\n' : '', ...line.map(([s, c]) => el('span', { style: `color:${c}` }, s))])
 let tick = 0
 const still = matchMedia('(prefers-reduced-motion: reduce)')
 setInterval(() => {
   if (still.matches) return
   tick = (tick + 1) % 1000
-  for (const m of document.querySelectorAll('.mascot[data-state="busy"], .mascot[data-state="menu"]')) m.textContent = mascot(m.dataset.state, tick)
+  if (data?.icon === 'motion') {
+    for (const m of document.querySelectorAll('.mascot')) if (m.dataset.state === 'busy' || m.dataset.state === 'menu' || tick % 8 === 0) m.replaceChildren(...motionEls(m.dataset.state, tick).filter(Boolean))
+  } else for (const m of document.querySelectorAll('.mascot[data-state="busy"], .mascot[data-state="menu"]')) m.textContent = mascot(m.dataset.state, tick)
   for (const m of document.querySelectorAll('.codex pre:not([data-ended])')) m.textContent = codexFace(tick)
 }, 250)
 const KIND = { done: 'done', asked: 'asked', note: 'note', pending: 'asked', decided: 'done', job: 'asked', 'job done': 'done' }
@@ -197,13 +225,20 @@ function codexUsedEl(u) {
   const top = Math.max(...u.map(x => x.pct))
   return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Codex account limit used' }, `Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')}`)
 }
+// in a Codex box, beside its name: "30d 25% used · 75% left (1/20)" (register.tsx codexLeftText)
+function codexLeftEl(u) {
+  if (!u?.length) return null
+  const x = u.reduce((a, b) => (b.pct > a.pct ? b : a))
+  return el('span', { class: `used${x.pct >= 90 ? ' danger' : x.pct >= 70 ? ' warn' : ''}`, title: 'Codex account limit: used and left' },
+    `${x.name} ${x.pct}% used · ${Math.max(0, 100 - x.pct)}% left${resetText(x.reset)}`)
+}
 // a Codex run this worker's Claude started: a small teal box in its card, no number (dispatch cannot drive Codex) — register.tsx codexFace/codexState
 const CODEX_TYPE = ['│>_ │', '│> _│', '│>  │', '│>▌ │']
 const codexFace = (t, ended) => ['╭───╮', ended ? (ended === 'completed' ? '│>✓ │' : '│>× │') : CODEX_TYPE[t % CODEX_TYPE.length], '╰┬─┬╯'].join('\n')
 const codexState = c => (c.since ? `Running · ${Math.max(0, Math.floor((Date.now() - Date.parse(c.since)) / 60000))} min` : 'Running')
-const codexBox = c => el('div', { class: 'codex' },
+const codexBox = (c, u) => el('div', { class: 'codex' },
   el('pre', { 'aria-hidden': 'true' }, codexFace(tick)),
-  el('div', {}, el('b', {}, `Codex ${c.kind}`), el('div', { class: 'what' }, c.title || '-'), el('div', { class: 'cstate' }, codexState(c))))
+  el('div', {}, el('b', {}, `Codex ${c.kind}`), '  ', codexLeftEl(u), el('div', { class: 'what' }, c.title || '-'), el('div', { class: 'cstate' }, codexState(c))))
 
 // ended Codex runs in the opened card and dispatch's ledger lines on them (register.tsx codexLogLine, codexNotes); the result
 // text is a file the pane kept, asked for only when unfolded
@@ -218,9 +253,9 @@ function codexDone(c) {
   const at = Date.parse(c.ended ?? ''), took = codexTook(c)
   return [CODEX_END[c.state] ?? 'Done', at ? new Date(at).toTimeString().slice(0, 5) : '', took && `took ${took}`].filter(Boolean).join(' · ')
 }
-const codexDoneBox = c => el('div', { class: 'codex' },
+const codexDoneBox = (c, u) => el('div', { class: 'codex' },
   el('pre', { 'aria-hidden': 'true', 'data-ended': '' }, codexFace(0, c.state)),
-  el('div', {}, el('b', {}, `Codex ${c.kind}`), el('div', { class: c.did ? 'empty' : '' }, c.title || '-'), c.did ? el('div', { class: 'what' }, c.did) : null,
+  el('div', {}, el('b', {}, `Codex ${c.kind}`), '  ', codexLeftEl(u), el('div', { class: c.did ? 'empty' : '' }, c.title || '-'), c.did ? el('div', { class: 'what' }, c.did) : null,
     el('div', { class: `cstate ${c.state === 'completed' ? 'ok' : 'bad'}` }, codexDone(c))))
 function codexLogLine(c) {
   const at = Date.parse(c.ended ?? '')
@@ -273,8 +308,8 @@ function card({ name, n, state, running, now, reply, questions, role, where, who
     if (openDetails.has(name)) det.open = true
     det.addEventListener('toggle', () => det.open ? openDetails.add(name) : openDetails.delete(name))
   }
-  return el('article', { class: `card ${cls}`, style: `--c: var(--${cls})` },
-    el('pre', { class: 'mascot', 'aria-hidden': 'true', 'data-state': state }, mascot(state, tick)),
+  return el('article', { class: `card ${cls}${data.icon === 'none' ? ' noart' : ''}`, style: `--c: var(--${cls})` },
+    data.icon === 'none' ? null : el('pre', { class: 'mascot', 'aria-hidden': 'true', 'data-state': state }, data.icon === 'motion' ? motionEls(state, tick) : mascot(state, tick)),
     el('div', { class: 'body' },
     el('div', { class: 'head' },
       el('span', { class: 'n' }, n),
@@ -284,7 +319,7 @@ function card({ name, n, state, running, now, reply, questions, role, where, who
       who || usage || codexUsage ? el('div', { class: 'who' }, who, who && usedEl(usage) ? ' · ' : '', usedEl(usage),
         codexUsedEl(codexUsage) && (who || usedEl(usage)) ? ' · ' : '', codexUsedEl(codexUsage)) : null),
     el('dl', { class: 'lines' }, lines.flatMap(([k, v]) => [el('dt', { class: `l-${k.toLowerCase()}` }, k), el('dd', {}, v)])),
-    ...(codex ?? []).map(codexBox), ...codexShown(codexLog, data.codexClosed).map(codexDoneBox),
+    ...(codex ?? []).map(c => codexBox(c, codexUsage)), ...codexShown(codexLog, data.codexClosed).map(c => codexDoneBox(c, codexUsage)),
     ask || det ? el('div', { class: 'foot' }, ask, det) : null,
     codexLogBox(name, (codexLog ?? []).slice(0, 5), codexNotes ?? [])))
 }

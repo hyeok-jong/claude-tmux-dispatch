@@ -493,7 +493,7 @@ CODEX_WINDOWS = {300: "5h", 10080: "Week", 43200: "30d"}
 def codex_usage(now=None):
     """Codex account limits as Codex itself last saw them: the newest ~/.codex/sessions/**/rollout-*.jsonl, its last
     rate_limits (primary/secondary: used_percent, window_minutes, resets_at). No model call.
-    -> [{"name": 5h|Week|30d|…, "pct", "reset"}]; a window past its reset is dropped (stale)."""
+    -> [{"name": 5h|Week|30d|…, "pct", "reset", "at": when Codex wrote it, epoch}]; a window past its reset is dropped (stale)."""
     now = now or time.time()
     files = sorted(glob.glob(os.path.expanduser("~/.codex/sessions/**/rollout-*.jsonl"), recursive=True), key=os.path.getmtime)
     for path in reversed(files[-3:]):
@@ -507,13 +507,18 @@ def codex_usage(now=None):
             rl = json.JSONDecoder().raw_decode(data, m[-1].end())[0] or {}
         except ValueError:
             continue
+        ts = re.search(r'"timestamp":\s*"([^"]+)', data[data.rfind("\n", 0, m[-1].start()) + 1:m[-1].start()])
+        try:  # which machine's reading is the newest: the board shows that one for the whole account
+            at = datetime.datetime.fromisoformat(ts.group(1).replace("Z", "+00:00")).timestamp()
+        except (AttributeError, ValueError):
+            at = None
         out_ = []
         for w in (rl.get("primary"), rl.get("secondary")):
             if not w or w.get("used_percent") is None or (w.get("resets_at") or now + 1) <= now:
                 continue
             m = int(w.get("window_minutes") or 0)
             name = CODEX_WINDOWS.get(m) or (f"{m // 60}h" if m < 1440 else f"{m // 1440}d")
-            out_.append({"name": name, "pct": round(w["used_percent"]), "reset": w.get("resets_at")})
+            out_.append({"name": name, "pct": round(w["used_percent"]), "reset": w.get("resets_at"), **({"at": at} if at else {})})
         return out_
     return []
 

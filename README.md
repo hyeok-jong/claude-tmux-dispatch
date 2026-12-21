@@ -139,12 +139,24 @@ A worker's Claude can hand a review or a coding job to OpenAI Codex through the 
 
 - **A teal Codex box inside that worker's card**, one per run: a small Codex character (a prompt that keeps typing while it runs), `coding` or `review`, what it is on, and `Running · N min`; when it ends, a still `✓`, `Done · 19:40 · took 12 min` (or `Failed`, `Cancelled`, `Lost`) and one line on what it did. An ended box stays 30 minutes, or until you click `Close`; `Close all` clears that worker's ended boxes at once. The web board shows the same boxes.
 - **Codex history:** open a card for its last five runs; click one for Codex's full result.
-- **Codex limits** next to Claude's on the account line (`Codex 5h 23% (18:50) · Week 9% (Fri 17:00)`, with the time each limit resets), read from the newest `~/.codex/sessions` log on that machine, with the same colour levels.
+- **Codex limits** next to Claude's on the account line (`Codex 5h 23% (18:50) · Week 9% (Fri 17:00)`, with the time each limit resets), read from the newest `~/.codex/sessions` log on that machine, with the same colour levels. Machines on the same Codex account show the same, newest number, and each Codex box repeats what is used and left.
 - **A notification when a Codex run ends:** `watch` returns `event: "codex"`, and the dispatch asks that worker's Claude to read the result (`/codex:result`), check the diff and tests, and carry on.
 
 The box has **no number key and no card of its own**: the dispatch cannot tell Codex what to do. It always goes through the worker's Claude, which called Codex as a tool in the same folder and session, and which checks the result before anything is committed.
 
 ![The board with a Codex box typing while it runs](docs/images/board-codex.gif)
+
+## Card pictures
+
+Each card has a small picture that moves with the worker's state. Pick one with `icon` at the top level of `dispatch/board.json`:
+
+| `"icon"` | what you see |
+|---|---|
+| `"claude"` (default) | the small mascot, walking while the worker works |
+| `"motion"` | a CPU while working, a red question mark on a question, a coffee at rest |
+| `"none"` | no picture, more room for text |
+
+It applies to the board pane and the web board alike.
 
 ## Screenshots
 
@@ -194,9 +206,9 @@ docs/demo/                         how the screenshots were made: example_board.
 
 ```bash
 python3 skills/tmux-dispatch/scripts/test_worker.py       # worker.py, no tmux needed
-python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # past faults on fake Claudes in tmux (about 10 minutes; add names to run some, e.g. r_codex)
+python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # past faults on fake Claudes in tmux (8 at a time, about 1.5 minutes; add names to run some, e.g. r_codex)
 python3 -B skills/tmux-dispatch/board/web/test_server.py  # web board
-claude plugin test skills/tmux-dispatch/board              # board logic (27 tests)
+claude plugin test skills/tmux-dispatch/board              # board logic (30 tests)
 ```
 
 ## Safety

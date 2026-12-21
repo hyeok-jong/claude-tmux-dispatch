@@ -74,9 +74,39 @@ export function mascot(state: string, t: number): string[] {
   return [...BODY, LEGS[0]!]
 }
 
+// board.json "icon": "claude" the mascot above, "motion" the drawings below, "none" no picture; anything else is claude
+type Icon = 'claude' | 'motion' | 'none'
+export const iconOf = (v?: unknown): Icon => (v === 'motion' || v === 'none' ? v : 'claude')
+type Art = [text: string, color: string][]
+const GRAY = '#8a8a8a', DIM = '#444444'
+const row = (s: string, c: string | string[]): Art => [...s].reduce((out: Art, ch, i) => {
+  const color = typeof c === 'string' ? c : c[i]!, last = out[out.length - 1]
+  if (last?.[1] === color) last[0] += ch
+  else out.push([ch, color])
+  return out
+}, [])
+const CORE = [DIM, '#875f00', '#af5f00', '#ff8700', '#ff0000', '#ff8700', '#af5f00', '#875f00']
+/** busy: a CPU, a signal running round its pins and the core heating up; menu: a swaying red ?; idle: coffee, the steam turns every 2 s;
+ * other states: the CPU switched off. 3 lines of 10 cells. `t` counts FRAME_MS; a tick moves two frames. */
+export function motion(state: string, t: number): Art[] {
+  if (state === 'menu') {
+    const d = [0, 1, 2, 3, 4, 3, 2, 1][t % 8]!
+    return ['▄▀▀▄', '  ▄▀', '  ▄ '].map(s => row((' '.repeat(d) + s).padEnd(10), '#ff0000'))
+  }
+  if (state === 'idle') return [row(Math.floor(t / 8) % 2 ? '   ( (    ' : '    ) )   ', '#bcbcbc'), row(' ▐████▌▚  ', GRAY), row('  ▜██▛▀   ', GRAY)]
+  const on = state === 'busy', f = t * 2
+  const pins = Array.from({ length: 16 }, (_, i) => (on && (f - i + 16) % 16 < 3 ? '#ffd700' : DIM))
+  const core = on ? CORE[Math.floor(f / 3) % 8]! : DIM
+  return [
+    row(' ▖▖▖▖▖▖▖▖ ', [DIM, ...pins.slice(0, 8), DIM]),
+    row('▐██▓▓▓▓██▌', [GRAY, GRAY, GRAY, core, core, core, core, GRAY, GRAY, GRAY]),
+    row(' ▘▘▘▘▘▘▘▘ ', [DIM, ...pins.slice(8).reverse(), DIM]),
+  ]
+}
+
 type Worker = { name: string; role?: string; host: string; docker?: string; pane: string; project?: string }
 type Group = { name: string; lead?: string; workers: string[] }
-type Board = { worker: string; workers: Worker[]; dispatch?: { pane: string }; groups?: Group[] }
+type Board = { worker: string; workers: Worker[]; dispatch?: { pane: string }; groups?: Group[]; icon?: string }
 
 // Board order, a group's members gathered at its first member; `n` is the board number (the one master says), `header` a group's first card.
 export function arrange<R extends { name: string }>(list: R[], groups: Group[] = []): { r: R; n: number; header?: string; lead: boolean }[] {
@@ -170,6 +200,24 @@ export function codexLogLine(c: CodexDone): string {
 export const codexNotes = (list: Entry[], who: string) => list.filter(e => e.who === who && e.kind === 'note' && /^Codex/.test(e.text)).slice(-5).reverse()
 /** "Codex 30d 2% (1/20)" beside Claude's limits; the same 70/90 levels */
 export const codexUsageText = (u: Row['codexUsage'] = [], now = Date.now()) => (u.length ? `Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset, now)}`).join(' · ')}` : '')
+/** Each machine only knows the limits its own last Codex run saw: rows with the same window and reset time are taken for one
+ * account and all get its newest reading (no time on one of them: the highest, use only grows until the reset). `old`: the rows
+ * before, so a machine that drops out does not take the number back. No login file is read.
+ * shortcut: two accounts whose window resets within the same minute would share a number; tell them apart when that happens. */
+export function shareCodex(fresh: Row[], old: Row[] = []): Row[] {
+  const all = [...fresh, ...old].flatMap(r => r.codexUsage ?? [])
+  return fresh.map(r => !r.codexUsage ? r : { ...r, codexUsage: r.codexUsage.map(u => {
+    const same = u.reset ? all.filter(x => x.name === u.name && x.reset && Math.abs(x.reset - u.reset!) < 60) : [u]
+    const by = (x: typeof u) => (same.every(s => s.at) ? x.at! : x.pct)
+    return same.reduce((a, b) => (by(b) > by(a) ? b : a))
+  }) })
+}
+/** In a Codex box, beside its name: "30d 25% used · 75% left (1/20)", the window with the least left (the account line has them all) */
+export function codexLeftText(u: Row['codexUsage'] = [], now = Date.now()): string {
+  if (!u.length) return ''
+  const x = u.reduce((a, b) => (b.pct > a.pct ? b : a))
+  return `${x.name} ${x.pct}% used · ${Math.max(0, 100 - x.pct)}% left${resetText(x.reset, now)}`
+}
 export const codexUsageColor = (u: Row['codexUsage'] = []) => usageColor({ five: Math.max(0, ...u.map(x => x.pct)) })
 export const running = (d: { state: string; job?: Job }) => d.state === 'idle' && !!d.job?.what && d.job.alive !== false
 // mine: this worker's ledger lines. Working: the open asked (a request typed by the user: its transcript line; woke on its own: the done of its last reply, or a later note such as "restarted, carries on").
@@ -332,6 +380,7 @@ async function snapshot($: Store): Promise<void> {
     jobs: openJobs(await read($, log)).map(j => jobLine(j)),
     workers: (board?.workers ?? []).map(({ name, role, host, docker, project }) => ({ name, role, host, docker, project })),
     groups: board?.groups ?? [],
+    icon: iconOf(board?.icon),
   }
   await $.fs.write(`${root}/dispatch/board-state.json`, JSON.stringify(state)).catch(() => undefined)
 }
@@ -390,7 +439,7 @@ export const register: Register = on => {
             }
           }),
         )
-        await update($, rows, () => fresh)
+        await update($, rows, old => shareCodex(fresh, old))
         await snapshot($)
         void keepCodex($, board, script, fresh).catch(() => undefined)
       } catch (err) {
@@ -444,10 +493,13 @@ export const register: Register = on => {
     $.clock.every(INFO_MS, () => void readInfo())
     $.clock.every(POLL_MS, () => void poll())
     $.clock.every(LOG_MS, () => void readLog())
-    // animate only while someone works or waits on a question: an idle board does not redraw
+    // animate only while someone works or waits on a question: an idle board does not redraw,
+    // but for motion's coffee, once in 2 s (40 ticks on: the steam turns, the header's spinner stays on its glyph)
+    let still = 0
     $.clock.every(FRAME_MS, async () => {
       const now = await read($, rows)
       if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu' || r.codex?.length)) await update($, tick, n => (n + 1) % 1000)
+      else if (iconOf(boardCache?.icon) === 'motion' && ++still % 8 === 0) await update($, tick, n => (n + 40) % 1000)
     })
 
     return next(e)
@@ -594,9 +646,10 @@ export const register: Register = on => {
         <Text> </Text>
       </Text>
     )
-    const Mascot = ({ state, color }: { state: string; color: string }) => !showMascot ? <Box /> : (
+    const Mascot = ({ state, color }: { state: string; color: string }) => art === 'none' ? null : !showMascot ? <Box /> : (
       <Box flexDirection="column" flexShrink={0}>
-        {mascot(state, t).map(line => <Text color={color}>{line}</Text>)}
+        {art === 'motion' ? motion(state, t).map(line => <Text>{line.map(([s, c]) => <Text color={c}>{s}</Text>)}</Text>)
+          : mascot(state, t).map(line => <Text color={color}>{line}</Text>)}
       </Box>
     )
 
@@ -608,8 +661,10 @@ export const register: Register = on => {
       : open === 'dispatch' ? entries.filter(en => en.who === '' || en.from !== '')
       : entries.filter(en => en.who === open || en.from === open)
     const cols = Math.max(20, (e.props.bodyColumns ?? 60) - 1) // one column spare: wide glyphs
-    // mascot 9 + gap 1 + tree 3 + border 2 + padding 2: below this the text would be squeezed out
-    const showMascot = density >= 1 && cols >= 58
+    const art = iconOf(board?.icon)
+    // mascot 9 (motion 10) + gap 1 + tree 3 + border 2 + padding 2: below this the text would be squeezed out
+    const showMascot = art !== 'none' && density >= 1 && cols >= (art === 'motion' ? 59 : 58)
+    const artCols = !showMascot ? 0 : art === 'motion' ? 11 : 10
     const showRole = cols >= 46
 
     // the history of a card opens right under it; all entries, the body scrolls
@@ -738,16 +793,18 @@ export const register: Register = on => {
           // Now shows the whole summary, wrapped; the tree beside the card needs its row count
           // shortcut: counts cells, not word breaks, so a word-wrapped line can run one row past the tree; fine for a guide line
           const nowText = `${nowLabel(r.state, r.running)}   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
-          const textCols = Math.max(10, cols - 8 - (showMascot ? 10 : 0)), rowsOf = (s: string) => Math.max(1, Math.ceil(cells(s) / textCols))
+          const textCols = Math.max(10, cols - 8 - artCols), rowsOf = (s: string) => Math.max(1, Math.ceil(cells(s) / textCols))
           const nowRows = rowsOf(nowText)
           // the limits with their reset times can run past the account line: it wraps, not cut
           const used = [usageText(r.usage), codexUsageText(r.codexUsage)].filter(Boolean).map(s => ` · ${s}`).join('')
           const metaRows = density >= 2 ? 1 + rowsOf(`◇ ${who(r.name)}${used}`) : rowsOf(`⌂ ${where(r.name)} · ${shortModel(infos[r.name]?.model) || '…'}${used}`)
+          // on the box's name line, so no box gets taller
+          const left = r.codexUsage?.length ? <Text color={codexUsageColor(r.codexUsage)}>  {codexLeftText(r.codexUsage)}</Text> : null
           // inside the box: margin 2, border 2, padding 2, face 5, gap 1
           const ended = codexShown(r.codexLog, shut).map(c => ({ c, did: c.did ? foldCells(c.did, Math.max(10, textCols - 12)) : [] }))
           // above the boxes: with 20 of them no scrolling to it
           const closeAll = ended.length > 1 && (
-            <Box marginLeft={density === 0 ? 1 : showMascot ? 13 : 3} marginRight={1} justifyContent="space-between" gap={1} height={1}>
+            <Box marginLeft={density === 0 ? 1 : 3 + artCols} marginRight={1} justifyContent="space-between" gap={1} height={1}>
               <Text wrap="truncate-end" color={CODEX_COLOR}>{ended.length} Codex runs ended</Text>
               <Button key={`close-all-${r.name}`} label={`Close all ended Codex boxes of ${r.name}`} onPress={() => void closeCodex($, ended.map(x => x.c.id ?? ''))}>Close all</Button>
             </Box>
@@ -815,7 +872,7 @@ export const register: Register = on => {
                           {codexFace(t).map(line => <Text color={CODEX_COLOR}>{line}</Text>)}
                         </Box>
                         <Box flexDirection="column" flexShrink={1} minWidth={0}>
-                          <Text wrap="truncate-end"><Text color={CODEX_COLOR} bold>Codex {c.kind}</Text></Text>
+                          <Text wrap="truncate-end"><Text color={CODEX_COLOR} bold>Codex {c.kind}</Text>{left}</Text>
                           <Text wrap="truncate-end">{c.title || '-'}</Text>
                           <Text color={CODEX_COLOR}>{codexState(c)}</Text>
                         </Box>
@@ -826,12 +883,12 @@ export const register: Register = on => {
               </Button>
               {closeAll}
               {ended.map(({ c, did }) => (
-                <Box marginLeft={showMascot ? 13 : 3} marginRight={1} borderStyle="round" borderColor={CODEX_COLOR} paddingX={1} gap={1}>
+                <Box marginLeft={3 + artCols} marginRight={1} borderStyle="round" borderColor={CODEX_COLOR} paddingX={1} gap={1}>
                   <Box flexDirection="column" flexShrink={0}>
                     {codexFace(t, c.state).map(line => <Text color={CODEX_COLOR}>{line}</Text>)}
                   </Box>
                   <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
-                    <Text wrap="truncate-end"><Text color={CODEX_COLOR} bold>Codex {c.kind}</Text></Text>
+                    <Text wrap="truncate-end"><Text color={CODEX_COLOR} bold>Codex {c.kind}</Text>{left}</Text>
                     <Text dimColor={did.length > 0} wrap="truncate-end">{c.title || '-'}</Text>
                     {did.map(line => <Text wrap="truncate-end">{line}</Text>)}
                     <Box justifyContent="space-between" gap={1} height={1}>

@@ -1,5 +1,5 @@
 """python3 test_server.py — the web board's guards (Host, bad state file) and what it serves."""
-import json, os, sys, tempfile, threading, urllib.request
+import json, os, re, sys, tempfile, threading, urllib.request
 from http.server import ThreadingHTTPServer
 
 sys.dont_write_bytecode = True
@@ -56,11 +56,12 @@ qt = page[page.index("const questionText"):page.index("function card(")]
 assert "${j + 1}. ${o.label}" in qt and "${i + 1}/${qs.length}" in qt   # same text as the pane's questionText
 assert "shells: r.shells" in page and "lines.push(['└ Shells'" in page   # shells left after a reply
 # Codex runs: a teal box per run in the worker card, no number; Codex limits beside Claude's
-assert "...(codex ?? []).map(codexBox)" in page and "codexUsage: r.codexUsage" in page and "--t: #14b8a6" in page
+assert "...(codex ?? []).map(c => codexBox(c, codexUsage))" in page and "codexUsage: r.codexUsage" in page and "--t: #14b8a6" in page
 cx = page[page.index("const CODEX_TYPE"):page.index("// a question screen")]
 assert "`Running · ${" in cx and " min`" in cx
-assert "< 30 * 60000 && !closed.includes(c.id)" in cx and "codexShown(codexLog, data.codexClosed).map(codexDoneBox)" in page and "closeCodex" not in page   # view only
+assert "< 30 * 60000 && !closed.includes(c.id)" in cx and "codexShown(codexLog, data.codexClosed).map(c => codexDoneBox(c, codexUsage))" in page and "closeCodex" not in page   # view only
 assert "`Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')}`" in page and "${resetText(u.five_reset)}" in page and "${resetText(u.week_reset)}" in page and "top >= 90 ? ' danger' : top >= 70 ? ' warn'" in page
+assert cx.count("codexLeftEl(u)") == 2 and "% used · ${Math.max(0, 100 - x.pct)}% left${resetText(x.reset)}`" in page   # used and left in every box
 # ended Codex runs: one line each in the state, the result only on request, by a plain id
 os.makedirs(os.path.join(folder, "dispatch", "codex"))
 open(os.path.join(folder, "dispatch", "codex", "task-1.json"), "w").write(json.dumps({"text": "## Confirmed errors"}))
@@ -68,5 +69,12 @@ assert req("/api/codex?id=task-1") == (200, {"text": "## Confirmed errors"})
 assert [req("/api/codex?id=" + i)[0] for i in ("task-2", "", "..%2Fboard-state", "../board-state")] == [404] * 4
 assert req("/api/codex?id=task-1", host=f"attacker.example:{port}")[0] == 403
 assert "codexLogBox(name, (codexLog ?? []).slice(0, 5), codexNotes ?? [])" in page and "codexLog: r.codexLog" in page
+# the picture option comes through board-state.json; the page draws what the pane draws
+open(state, "w").write(json.dumps({"rows": [], "icon": "motion"}))
+assert req("/api/state")[1]["icon"] == "motion"
+assert "data.icon === 'none' ? null" in page and "data.icon === 'motion' ? motionEls(state, tick) : mascot(state, tick)" in page
+pane = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "register.tsx")).read()
+arts = [re.findall(r"'([ ▀-▟()]*[▀-▟(][ ▀-▟()]*|    \) \)   )'", s[s.index("function motion("):s.index("\n}\n", s.index("function motion("))]) for s in (page, pane)]
+assert arts[0] == arts[1] and len(arts[0]) == 10, arts
 srv.shutdown()
 print("ALL PASS")

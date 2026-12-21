@@ -142,12 +142,24 @@ flowchart LR
 
 - **그 일꾼 카드 안의 청록색 Codex 상자**, 작업마다 하나: 작은 Codex 캐릭터(도는 동안 프롬프트가 계속 입력되는 글자 그림), `coding`·`review`, 무엇을 하는지, `Running · N min`. 끝나면 멈춘 `✓`와 `Done · 19:40 · took 12 min`(또는 `Failed`·`Cancelled`·`Lost`), 그리고 한 일 한 줄. 끝난 상자는 30분 남고 `Close`로 먼저 닫을 수 있습니다. `Close all`은 그 일꾼의 끝난 상자를 한 번에 닫습니다. 웹 현황판에도 같은 상자가 뜹니다.
 - **Codex 기록(`Codex history`):** 카드를 열면 최근 5건이 보이고, 건을 누르면 Codex 결과 전문이 펼쳐집니다.
-- **Codex 한도 사용량**이 계정 줄의 Claude 한도 옆에(`Codex 5h 23% (18:50) · Week 9% (Fri 17:00)`, 괄호는 한도가 풀리는 시각) 같은 색 기준으로 보입니다. 그 기계의 가장 최근 `~/.codex/sessions` 기록에서 읽습니다.
+- **Codex 한도 사용량**이 계정 줄의 Claude 한도 옆에(`Codex 5h 23% (18:50) · Week 9% (Fri 17:00)`, 괄호는 한도가 풀리는 시각) 같은 색 기준으로 보입니다. 그 기계의 가장 최근 `~/.codex/sessions` 기록에서 읽습니다. 같은 Codex 계정을 쓰는 기계들은 가장 최근 값을 똑같이 보여 주고, Codex 상자마다 쓴 양과 남은 양이 함께 보입니다.
 - **Codex가 끝나면 알림:** `watch`가 `event: "codex"`를 돌려주고, dispatch는 그 일꾼 Claude에게 결과를 읽고(`/codex:result`) diff와 시험을 확인한 뒤 이어 가라고 보냅니다.
 
 상자에는 **번호(바로가기 키)도 따로 된 카드도 없습니다.** dispatch는 Codex에 직접 시킬 수 없고, 늘 그 일꾼 Claude를 거칩니다. Codex는 그 Claude가 같은 폴더·같은 대화에서 부른 도구이고, 커밋 전에 결과를 확인하는 것도 그 Claude입니다.
 
 ![도는 동안 프롬프트가 움직이는 Codex 상자가 있는 현황판](docs/images/board-codex.gif)
+
+## 카드 그림
+
+카드마다 일꾼의 상태에 따라 움직이는 작은 그림이 있습니다. `dispatch/board.json` 맨 바깥에 `icon`을 적어 고릅니다.
+
+| `"icon"` | 보이는 것 |
+|---|---|
+| `"claude"` (기본) | 작은 캐릭터. 일하는 동안 걷습니다 |
+| `"motion"` | 일하는 중에는 CPU 칩, 질문이 뜨면 빨간 물음표, 쉴 때는 커피 |
+| `"none"` | 그림 없이 글을 넓게 |
+
+터미널 현황판과 웹 현황판에 똑같이 적용됩니다.
 
 ## 화면
 
@@ -197,9 +209,9 @@ docs/demo/                         화면 그림을 만든 방법: example_board
 
 ```bash
 python3 skills/tmux-dispatch/scripts/test_worker.py       # worker.py, tmux 없이
-python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # 지난 오류를 tmux 속 가짜 Claude로 (약 10분, r_codex처럼 이름을 붙이면 그것만)
+python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # 지난 오류를 tmux 속 가짜 Claude로 (8개씩 동시에 약 1분 30초, r_codex처럼 이름을 붙이면 그것만)
 python3 -B skills/tmux-dispatch/board/web/test_server.py  # 웹 현황판
-claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (27개)
+claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (30개)
 ```
 
 ## 안전
