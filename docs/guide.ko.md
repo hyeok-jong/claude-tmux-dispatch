@@ -89,7 +89,7 @@ sequenceDiagram
 python3 worker.py watch ~/dispatch-home --timeout 86400     # dispatch가 백그라운드로 돌림
 ```
 
-20초마다 `dispatch/board.json`의 일꾼마다(ssh·docker 너머도) `status`를 보고, 첫 소식을 JSON 하나로 돌려줍니다: `event: "end"`(차례 끝. `by`는 `dispatch`(`ask`의 `id`와 함께)·`user`·`self`, 그리고 `summary`), `event: "menu"`(질문. `questions`), `event: "job"`(알렸던 Still running 작업이 멈춤), `event: "codex"`(일꾼이 띄운 Codex 작업이 끝남). 답 글을 비교하지 않고 훅의 차례·질문 번호로 판단하므로 끝과 질문은 정확히 한 번씩 알립니다. 알린 것은 `dispatch/watch.json`에 남습니다. Claude 자신의 백그라운드 셸이 남아 있어도 차례가 끝나면 바로 알립니다(`bg`·`shells`가 붙음). 폴더마다 watch는 하나만 돕니다(`dispatch/watch.pid`, 두 번째는 `{"already": pid}`). 꺼져 있으면 Stop 훅 `watch_check.py`가 dispatch에게 다시 켜게 합니다. dispatch는 알림을 처리할 때마다 다시 켭니다.
+20초마다 `dispatch/board.json`의 일꾼마다(ssh·docker 너머도) `status`를 보고, 첫 소식을 JSON 하나로 돌려줍니다: `event: "end"`(차례 끝. `by`는 `dispatch`(`ask`의 `id`와 함께)·`user`·`self`, 그리고 `summary`), `event: "menu"`(질문. `questions`), `event: "job"`(알렸던 Still running 작업이 멈춤), `event: "codex"`(일꾼이 띄운 Codex 작업이 끝남. 건마다 한 번, 두 번 확인하는 사이에 시작해 끝난 것도 알림). 답 글을 비교하지 않고 훅의 차례·질문 번호로 판단하므로 끝과 질문은 정확히 한 번씩 알립니다. 알린 것은 `dispatch/watch.json`에 남습니다. Claude 자신의 백그라운드 셸이 남아 있어도 차례가 끝나면 바로 알립니다(`bg`·`shells`가 붙음). 폴더마다 watch는 하나만 돕니다(`dispatch/watch.pid`, 두 번째는 `{"already": pid}`). 꺼져 있으면 Stop 훅 `watch_check.py`가 dispatch에게 다시 켜게 합니다. dispatch는 알림을 처리할 때마다 다시 켭니다.
 
 ### 답 읽기 (`wait`, 손으로)
 
@@ -125,7 +125,7 @@ python3 worker.py watch ~/dispatch-home --timeout 86400     # dispatch가 백그
 | `menu`(대화 시작 전) | 폴더 신뢰·계정 화면은 화면에서 읽음: `enter to confirm` 바로 위의 `❯` 줄과, 같은 들여쓰기의 다른 선택지 |
 | `unknown` | 그 창의 상태 파일이 없음: 그 기계에서 `install.sh` |
 
-`status`는 기록 파일 끝에서(모델 호출 없이) 일꾼이 지금 하는 일도 돌려줍니다: `task`(마지막으로 입력된 요청의 첫 줄, 머리말 제외), `step`(마지막 도구 실행, 예: `Bash: run the tests`), `reply`(마지막 답), `bg`·`shells`(창 아래에서 아직 도는 Claude 자신의 백그라운드 셸, 프로세스 트리에서: 셸마다 `[{min, cpu}]`), `stalled`(백그라운드 셸이 30분 넘게 프로세스 트리 전체 CPU 1% 미만 — 끝나지 않는 대기 루프인 경우가 많음), `usage`, `job`(아래), `codex`·`codex_usage`(이 대화가 띄운 Codex 작업은 Codex 플러그인의 작업 기록에서, Codex 한도는 `~/.codex/sessions`에서. README 참고).
+`status`는 기록 파일 끝에서(모델 호출 없이) 일꾼이 지금 하는 일도 돌려줍니다: `task`(마지막으로 입력된 요청의 첫 줄, 머리말 제외), `step`(마지막 도구 실행, 예: `Bash: run the tests`), `reply`(마지막 답), `bg`·`shells`(창 아래에서 아직 도는 Claude 자신의 백그라운드 셸, 프로세스 트리에서: 셸마다 `[{min, cpu}]`), `stalled`(백그라운드 셸이 30분 넘게 프로세스 트리 전체 CPU 1% 미만 — 끝나지 않는 대기 루프인 경우가 많음), `usage`, `job`(아래), `codex`·`codex_log`·`codex_usage`(이 대화가 띄운 Codex 작업, 도는 것과 끝난 것은 Codex 플러그인의 작업 기록에서, Codex 한도는 `~/.codex/sessions`에서. README 참고).
 
 ### 질문에 답하기 (`choose`)
 
@@ -247,15 +247,24 @@ python3 $W ask web:0.0 --from "$FROM" --b64 "$(printf 'What does app.py do? One 
 ```
 
 ```json
+{"id": "3c9e01aa", "sent": true}
+```
+
+```bash
+python3 $W wait web:0.0 --id 3c9e01aa
+```
+
+```json
 {"id": "3c9e01aa", "session_id": "…", "summary": "Summary: app.py has one helper, redirect_target, that …", "chars": 412}
 ```
 
-이것이 주고받는 방식의 전부입니다. dispatch Claude는 이것에 기록·정리를 더해 그대로 합니다.
+이것이 주고받는 방식의 전부입니다. dispatch Claude도 똑같이 하되 `wait` 대신 `watch`로 듣고, 기록·정리를 더합니다.
 
 ### 5. dispatch 켜기
 
 ```bash
 mkdir -p ~/dispatch-home/dispatch && cd ~/dispatch-home && git init -q
+printf 'dispatch/watch.*\ndispatch/board-state.json\ndispatch/transfer/\n' > .gitignore
 cat > dispatch/board.json <<EOF
 {
   "worker": "$HOME/.claude/skills/tmux-dispatch/scripts/worker.py",
@@ -282,14 +291,15 @@ dispatch 대화에 입력합니다(한국어로 써도 됩니다).
 
 데모에서 일어난 일:
 
-![dispatch가 두 일을 보내고, 두 카드가 WORKING으로 바뀜](images/master-working.png)
-
 1. dispatch가 두 창을 `status`로 보고, 어디에 무엇을 보내는지 한 줄로 알린 뒤 `ask` 두 개(각각 바로 돌아옴)를 보내고 `watch` 하나를 켜 둡니다.
 2. web 일꾼이 테스트를 돌리려 하자 승인 질문이 뜹니다(기본 권한 모드). `watch`가 `event: menu`를 돌려주고, dispatch가 질문을 보여 줍니다.
 
-![dispatch가 일꾼의 질문을 전하고, 현황판에 두 일꾼이 Need!](images/master-relays-question.png)
+![dispatch가 일꾼의 질문을 전하고, 현황판에 web이 Need!](images/master-relays-question.png)
 
 3. `1`이라고 답하면 dispatch가 `choose web:0.0 1`을 돌리고 `watch`를 다시 켭니다. 그 뒤의 질문(파일 수정, 커밋)도 같은 길로 옵니다.
+
+![1이라고 답한 뒤, 두 카드가 WORKING](images/master-working.png)
+
 4. trainer는 `train.py`를 백그라운드로 돌리고 끝나면 확인하겠다고 답했습니다. 그 차례는 끝났고(`watch`가 알림), 학습이 끝나면 trainer가 깨어나 새 차례를 쓰며 `watch`가 그것을 `by: self`로 알립니다.
 
 ![trainer의 창: 백그라운드 실행이 끝나고 Summary와 함께 val_acc를 보고](images/worker-trainer.png)
@@ -391,8 +401,8 @@ flowchart LR
    # A에 일을 보내고, 답은 A의 기록 파일에서 읽음
    ssh server-a "python3 - ask eval:0.0 --from '…' --b64 …" < worker.py      # → 요약: "results/table_a.csv 씀"
    # 파일은 내 PC를 거쳐 옮김. A와 B는 연결되지 않음
-   scp server-a:~/proj/results/table_a.csv /tmp/table_a.csv
-   scp /tmp/table_a.csv server-b:~/proj/incoming/table_a.csv
+   scp server-a:~/proj/results/table_a.csv dispatch/transfer/2026-01-05_table-a/
+   scp dispatch/transfer/2026-01-05_table-a/table_a.csv server-b:~/proj/incoming/table_a.csv
    # 파일 위치를 적어 B에 일을 보냄
    ssh server-b "python3 - ask eval:0.0 --from '…' --b64 …" < worker.py      # → 요약: "지표 2개 차이: …"
    ```
@@ -428,7 +438,7 @@ Claude Code의 명령 하나는 10분쯤에서 끊깁니다. 일꾼에게 긴 �
 ### 일꾼 사이에 결과 옮기기
 
 - git으로(기본): A가 커밋·push하고, dispatch가 B에게 받아 오라고 시킵니다.
-- dispatch 기계를 거쳐: `scp a:경로 /tmp/x && scp /tmp/x b:경로` (컨테이너는 `docker cp`). A와 B가 서로 닿지 않아도 됩니다.
+- dispatch 기계를 거쳐: `scp a:경로 dispatch/transfer/<날짜>_<무엇>/` 뒤 거기서 `b:경로`로 `scp` (컨테이너는 `docker cp`). `dispatch/transfer/`는 git에 넣지 마세요. A와 B가 서로 닿지 않아도 됩니다.
 - 작은 것(숫자, 경로, 짧은 답)은 A의 요약을 B의 다음 메시지에 넣습니다. 장부에 `asked(← gpu): …`처럼 쓰면 현황판에 화살표로 보입니다.
 
 ### tmux 창을 열 수 없을 때
@@ -487,7 +497,7 @@ printf '%s' "$PROMPT" | ssh -o BatchMode=yes gpu-box \
 
 ### 쓰는 파일
 
-dispatch 폴더의 `dispatch/board-state.json`(웹 현황판이 보여 주는 내용)과 `dispatch/watch.json`(`worker.py watch`가 이미 알린 것), 플러그인이 도는 모든 홈 폴더의 `~/.claude/dispatch-usage`, 일꾼 기계마다 `~/.claude/dispatch-state/<창>.json`(상태 훅). 앞의 둘은 git에 넣지 마세요.
+dispatch 폴더의 `dispatch/board-state.json`(웹 현황판이 보여 주는 내용)과 `dispatch/watch.json`(`worker.py watch`가 이미 알린 것), 플러그인이 도는 모든 홈 폴더의 `~/.claude/dispatch-usage`, 일꾼 기계마다 `~/.claude/dispatch-state/<창>.json`(상태 훅). 현황판에서 연 Codex 결과는 `dispatch/codex/`(스스로 git에서 빠짐), 일꾼 사이에 옮기는 파일은 `dispatch/transfer/`에 있습니다. 앞의 둘과 `dispatch/transfer/`는 git에 넣지 마세요.
 
 ---
 

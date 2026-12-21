@@ -2,11 +2,12 @@
 
   python3 server.py <master folder> [--port 8787]
 
-Asks no worker. The pane writes what it holds to <folder>/dispatch/board-state.json; this serves that file.
+Asks no worker. The pane writes what it holds to <folder>/dispatch/board-state.json; this serves that file,
+and the Codex results it kept in <folder>/dispatch/codex/<id>.json (/api/codex?id=).
 Stdlib only. The pane's Web button starts and stops it.
 """
-import argparse, json, os
-from urllib.parse import urlsplit
+import argparse, json, os, re
+from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +33,7 @@ def handler(folder):
             self.wfile.write(b)
 
         def local(self):
-            """Only this Mac's own page: a Host other than 127.0.0.1/localhost is DNS rebinding."""
+            """Only this machine's own page: a Host other than 127.0.0.1/localhost is DNS rebinding."""
             port = self.server.server_address[1]
             if self.headers.get("Host") in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 return True
@@ -48,6 +49,10 @@ def handler(folder):
             if path == "/api/state":
                 body = read_json(os.path.join(folder, "dispatch", "board-state.json"))
                 return self.send(200, json.dumps(body, ensure_ascii=False))
+            if path == "/api/codex":
+                i = parse_qs(urlsplit(self.path).query).get("id", [""])[0]
+                body = read_json(os.path.join(folder, "dispatch", "codex", i + ".json")) if re.fullmatch(r"[\w-]+", i, re.A) else {}
+                return self.send(200 if body else 404, json.dumps(body, ensure_ascii=False))
             self.send(404, "{}")
 
         def log_message(self, *a):

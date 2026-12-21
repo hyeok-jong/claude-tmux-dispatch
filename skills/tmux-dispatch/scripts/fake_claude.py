@@ -3,8 +3,8 @@ Claude Code does, writes a transcript like Claude Code's, and draws an input box
 The last line of each request is a command: SLEEP n · ASK k · PERM · BG n (wakes itself with a task notice after n s) ·
 WAKESTOP n (wakes with a Stop only) · JOB n (a detached process with the session id) · TMUXJOB n (in a new tmux session,
 reported by a Still running line) · SHELL n (a background shell under Claude) · HOOKHELPER (a hook helper left at Stop) ·
-INNER (a claude -p inside fires a Stop) · COMPACT (a compaction summary) · /exit. Esc stops a turn without a Stop hook.
-FAKE_SWALLOW=1: the first Enter is swallowed (a slow remote pane)."""
+INNER (a claude -p inside fires a Stop) · QUOTE n (interrupt words quoted mid-turn, then n s more work) · COMPACT (a compaction summary) · /exit. Esc stops a turn without a Stop hook.
+FAKE_TAG: a word unique to the test run. FAKE_SWALLOW=1: the first Enter is swallowed (a slow remote pane)."""
 import datetime, json, os, re, select, subprocess, sys, termios, time, tty, uuid
 
 HOOK = os.environ["FAKE_HOOK"]
@@ -74,7 +74,7 @@ def interrupted():
 
 def detach(argv, env_sid=True):
     env = dict(os.environ, **({"CLAUDE_CODE_SESSION_ID": sid} if env_sid else {}))
-    subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *argv], env=env)
+    subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *argv, os.environ["FAKE_TAG"]], env=env)  # FAKE_TAG: how the test finds what it left running
 
 
 def answer(n):
@@ -126,6 +126,14 @@ def turn(prompt):
     if cmd == "INNER":
         subprocess.run([sys.executable, __file__, "--inner"])
         if not work(3):
+            return interrupted()
+    if cmd == "QUOTE":  # the interrupt words quoted mid-turn (a prompt and a tool result), with no Esc: still working
+        hook("PostToolUse", tool_name="Bash")
+        time.sleep(0.2)  # written after the hook, as Claude Code does: later than the hook's time
+        log(type="user", message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1",
+            "content": "[Request interrupted by user] quoted in a grep result"}]})
+        log(type="user", message={"role": "user", "content": "symptom: a '[Request interrupted by user' line ended the turn"})
+        if not work(n):
             return interrupted()
     if cmd == "COMPACT":
         log(type="user", isCompactSummary=True, message={"role": "user", "content": "This session is being continued from a previous conversation."})

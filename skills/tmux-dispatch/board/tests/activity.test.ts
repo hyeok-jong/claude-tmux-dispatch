@@ -129,13 +129,13 @@ test('cells counts Hangul as two terminal columns', () => {
 
 import { jobLine, running } from '../hooks/register'
 test('Claude idle with a live Still running job: badge stays BREAK, the label says Running, late? once its eta passed', async () => {
-  const job = { where: 'pid=42', pid: 42, what: 'M3 training', eta: '14:30', alive: true }
+  const job = { where: 'pid=42', pid: 42, what: 'model training', eta: '14:30', alive: true }
   const d = withBg({ state: 'idle', task: 'train M3', reply: 'Started.\n\nSummary:\nTraining started.', bg: 0, job })
   expect([d.state, running(d), nowLabel(d.state, running(d))]).toEqual(['idle', true, 'Running'])
   const at = (hm: string) => new Date(2026, 0, 5, +hm.slice(0, 2), +hm.slice(3)).getTime()  // local time
-  expect(jobLine(job, at('13:00'))).toBe('M3 training · 14:30')
-  expect(jobLine(job, at('15:00'))).toBe('M3 training · 14:30 · late?')
-  expect(nowLine(d).startsWith('M3 training · 14:30')).toBe(true)
+  expect(jobLine(job, at('13:00'))).toBe('model training · 14:30')
+  expect(jobLine(job, at('15:00'))).toBe('model training · 14:30 · late?')
+  expect(nowLine(d).startsWith('model training · 14:30')).toBe(true)
   expect(nowLabel('busy', true)).toBe('Working')                         // Claude working wins
   const ended = { state: 'idle', task: 'train M3', reply: 'Started.\n\nSummary:\nTraining started.', job: { ...job, alive: false } }
   expect([running(ended), nowLabel(ended.state, running(ended)), nowLine(ended)]).toEqual([false, 'Done', 'Training started.'])
@@ -202,14 +202,47 @@ test('a Need! card shows every question and option from the state hook, numbered
 })
 
 import { codexFace, codexState, codexUsageText, codexUsageColor } from '../hooks/register'
-test('a Codex run is a small box in its worker card: moving prompt while it runs, ✓ and Done after', async () => {
+test('a Codex run is a small box in its worker card: moving prompt and minutes, only while it runs', async () => {
   const now = Date.parse('2026-01-05T05:12:00Z')
-  expect(codexState({ kind: 'coding', state: 'running', since: '2026-01-05T05:00:00Z' }, now)).toBe('Running · 12 min')
-  expect(codexState({ kind: 'review', state: 'done', since: '2026-01-05T05:00:00Z', ended: '2026-01-05T05:03:30Z' }, now)).toBe('Done · took 3 min')
-  expect(codexState({ kind: 'review', state: 'done' }, now)).toBe('Done')
-  expect(codexFace('running', 0)[1]).not.toBe(codexFace('running', 1)[1])   // it moves while running
-  expect(codexFace('done', 0)).toEqual(codexFace('done', 3))                  // still once done
-  expect(codexFace('done', 0)[1]).toContain('✓')
+  expect(codexState({ kind: 'coding', since: '2026-01-05T05:00:00Z' }, now)).toBe('Running · 12 min')
+  expect(codexState({ kind: 'review' }, now)).toBe('Running')
+  expect(codexFace(0)[1]).not.toBe(codexFace(1)[1])   // it moves while running
+})
+import { cells as wide, codexDone, codexShown, codexShut, foldCells } from '../hooks/register'
+test('an ended Codex box stays 30 min unless closed, and its line is cut to a known height', async () => {
+  const now = Date.parse('2026-01-05T19:50:00')
+  const run = (id: string, ended: string, state: 'completed' | 'failed' = 'completed') => ({ id, kind: 'coding', state, since: '2026-01-05T19:28:00', ended: `2026-01-05T${ended}` })
+  const all = [run('a', '19:40:00'), run('b', '19:21:00'), run('c', '19:19:00'), run('d', '19:45:00')]
+  expect(codexShown(all, ['d'], now).map(c => c.id)).toEqual(['a', 'b'])
+  // Close all: the ended boxes of one worker go, one that ends later shows again, another worker's stay
+  const shut = codexShut(['d', 'old'], codexShown(all, ['d'], now).map(c => c.id!))
+  expect(shut).toEqual(['d', 'old', 'a', 'b'])
+  expect(codexShown([...all, run('new', '19:49:00')], shut, now).map(c => c.id)).toEqual(['new'])
+  expect(codexShown([run('other', '19:45:00')], shut, now).length).toBe(1)
+  expect(codexDone(run('a', '19:40:00'))).toBe('Done · 19:40 · took 12 min')
+  expect(codexDone(run('a', '19:28:20', 'failed'))).toBe('Failed · 19:28 · took <1 min')
+  const lines = foldCells('화면 fix and one more test added', 12, 2)
+  expect(lines.length).toBe(2); expect(lines.every(l => wide(l) <= 12)).toBe(true); expect(lines[1]!.endsWith('…')).toBe(true)
+  expect(foldCells('short', 12)).toEqual(['short'])
+})
+import { resetText, usageText as limits } from '../hooks/register'
+test('limits show when they reset, local time; no value, no parentheses', async () => {
+  const now = Date.parse('2026-01-05T18:43:00'), at = (s: string) => Date.parse(s) / 1000
+  expect(limits({ five: 87, five_reset: at('2026-01-05T18:50:00'), week: 37, week_reset: at('2026-01-09T17:00:00') }, now)).toBe('5h 87% (18:50) · Week 37% (Fri 17:00)')
+  expect(codexUsageText([{ name: '30d', pct: 17, reset: at('2026-02-04T09:05:00') }], now)).toBe('Codex 30d 17% (2/4)')
+  expect(limits({ five: 87, week: 37 }, now)).toBe('5h 87% · Week 37%')
+  expect(resetText(at('2026-01-06T00:10:00'), now)).toBe(' (00:10)')       // the 5-hour window past midnight
+  expect(resetText(at('2026-01-06T17:00:00'), now)).toBe(' (Tue 17:00)')    // tomorrow: the day too
+})
+import { codexLogLine, codexNotes } from '../hooks/register'
+test('an opened card lists ended Codex runs and dispatch\'s ledger lines on them', async () => {
+  const run = { id: 't', kind: 'review', title: 'SCOPE (bundle 1 of 4)', since: '2026-01-05T16:18:40', ended: '2026-01-05T16:23:00' }
+  expect(codexLogLine({ ...run, state: 'completed' })).toBe('review · SCOPE (bundle 1 of 4) · 01-05 16:23 · 4 min')
+  expect(codexLogLine({ ...run, state: 'failed', ended: '2026-01-05T16:18:50' })).toBe('review · SCOPE (bundle 1 of 4) · 01-05 16:18 · <1 min · Failed')
+  expect(codexLogLine({ kind: 'coding', state: 'cancelled' })).toBe('coding · - · Cancelled')
+  const md = ['- 2026-01-05 16:20 · eval · asked: Codex review', '- 2026-01-05 16:35 · eval · note: Codex review, 4 fixes made', '- 2026-01-05 16:36 · web · note: Codex something else',
+    '- 2026-01-05 16:37 · eval · note: another thing'].join('\n')
+  expect(codexNotes(parseLog(md, ['eval', 'web']), 'eval').map(e => e.text)).toEqual(['Codex review, 4 fixes made'])
 })
 test('Codex limits sit beside Claude\'s, same 70/90 colors', async () => {
   expect(codexUsageText([{ name: '30d', pct: 2 }])).toBe('Codex 30d 2%')

@@ -3,14 +3,16 @@
 Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the script goes on stdin:
   ssh host "python3 - <cmd> <tmux-target> [options]" < worker.py      (docker: ... docker exec -i box python3 - ...)
 
-  status <t>                      {"state": idle|busy|menu|unknown, "screen": [...], "task", "step", "reply", "bg", "shells", "stalled", "usage", "job", "codex", "codex_usage"}
+  status <t>                      {"state": idle|busy|menu|unknown, "screen": [...], "task", "step", "reply", "bg", "shells", "stalled", "usage", "job", "codex", "codex_log", "codex_usage"}
                                   menu = a permission or choice question is up, bg = background shells still running (shells: [{min, cpu}] each),
                                   stalled = why they look stuck (else ""), usage = account 5h/week limit % (see usage()),
                                   job = the last reply's "Still running: pid=…" line with alive, else a process left running
                                   from this conversation (found by CLAUDE_CODE_SESSION_ID, "auto": true), else {}
-                                  codex = Codex runs this conversation started (codex-plugin-cc job records): [{id, kind, title, since,
-                                  state: running|done (ended < 10 min ago)}]; codex_usage = Codex account limits (~/.codex/sessions)
+                                  codex = Codex runs this conversation started (codex-plugin-cc job records): [{id, kind, title, since}],
+                                  only those still running; codex_log = ended ones, the last 5 and any of
+                                  the last 30 min (+ ended, did: one line, state: completed|failed|cancelled|lost); codex_usage = Codex account limits (~/.codex/sessions)
                                   task/step/reply: last request, last tool call and last reply text, read from the transcript
+  codex <t> --id JOB              the result text of one Codex run in codex or codex_log -> {"id","text"}
   screen <t> [--lines N]          the last N screen lines as text
   ask <t> --from "<machine · project>" [--b64 MSG | stdin]
                                   paste the message and return -> {"id","sent":true}; its end and any question reach master
@@ -26,14 +28,14 @@ Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the s
   stop <t>                        leave Claude with /exit (refuses while busy or on a question)
   watch <project folder> [--timeout S]  every worker in dispatch/board.json, local or SSH: return as soon as one ends a
                                   turn, puts up a question or its Still running job stops -> {"name","event": end|menu|job,"by": dispatch|user|self,
-                                  "id","task", summary | questions+screen, "job"}; event "codex" = a Codex run it started ended
+                                  "id","task", summary | questions+screen, "job"}; event "codex" = Codex runs it started ended (each told once)
                                   ("codex_done": titles; its result: /codex:result in that worker). The numbers already told are kept per worker in
                                   dispatch/watch.json; a worker seen for the first time only sets that baseline. One per project
                                   (dispatch/watch.pid; a second one returns {"already": pid}). Removed from board.json = not watched.
 
 `ask` never presses Enter on a question: with a menu up it refuses and returns the screen, so nothing gets approved by accident.
 """
-import argparse, base64, datetime, glob, json, os, re, subprocess, sys, time
+import argparse, base64, datetime, functools, glob, json, os, re, subprocess, sys, tempfile, time
 
 MENU = re.compile(r"^\s*❯\s*\d+\.\s")
 
@@ -120,7 +122,9 @@ STATE_DIR = os.path.expanduser("~/.claude/dispatch-state")  # written by state_h
 
 
 def interrupted_after(t, at):
-    """Esc (on a question or mid-work) runs no hook; the transcript gets '[Request interrupted by user' (tested on a real pane)."""
+    """Esc (on a question or mid-work) runs no hook; the transcript gets '[Request interrupted by user' (tested on a real pane).
+    Only Claude Code's own marker counts: a user entry whose text starts with it, with no assistant entry after it.
+    The words anywhere else (a prompt or tool result quoting them, an earlier turn) once ended a working turn."""
     files = glob.glob(projdir(t) + "/*.jsonl")
     if not files:
         return False
@@ -131,13 +135,22 @@ def interrupted_after(t, at):
         fh.seek(max(0, os.path.getsize(path) - 400_000))
         lines = fh.read().splitlines()
     for ln in reversed(lines):
-        if b"[Request interrupted by user" not in ln:
-            continue
         try:
-            ts = json.loads(ln).get("timestamp", "")
-            when = datetime.datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
-        except (ValueError, AttributeError):
+            e = json.loads(ln)
+        except ValueError:
             continue
+        if e.get("type") == "assistant":
+            return False  # Claude went on after any marker: not stopped
+        if e.get("type") != "user" or e.get("isMeta"):
+            continue
+        c = (e.get("message") or {}).get("content")
+        texts = [c] if isinstance(c, str) else [x.get("text", "") for x in c or [] if x.get("type") == "text"]
+        if not any(x.lstrip().startswith("[Request interrupted by user") for x in texts):
+            continue  # a prompt or tool result: not the marker
+        try:
+            when = datetime.datetime.fromisoformat(e.get("timestamp", "").replace("Z", "+00:00")).timestamp()
+        except (ValueError, AttributeError):
+            return False
         return when > at
     return False
 
@@ -252,7 +265,10 @@ def detached(sid, root, rows):
     kids = {}
     for r in rows:
         kids.setdefault(r[1], []).append(r[0])
-    under, todo = {root}, [root]
+    # Codex's own processes and all they start are shown by codex(), not as a job: codex-code-mode-host stays after the run
+    # and kept a card Running (seen on two servers)
+    helpers = [r[0] for r in rows if re.search(r"codex app-server|app-server-broker|codex-code-mode-host|codex-companion\.mjs task-worker", r[4])]
+    under, todo = {root, *helpers}, [root, *helpers]
     while todo:
         for k in kids.get(todo.pop(), []):
             if k not in under:
@@ -270,7 +286,6 @@ def detached(sid, root, rows):
         env = {int(l.split(None, 1)[0]) for l in ps.splitlines() if re.search(re.escape(tag) + r"(\s|$)", l)}
     # a hook's own detached helper (e.g. a backup helper started at Stop) is not a job: it showed up as one right after
     # each turn and, once it ended, woke master a second time for a reply already told
-    # Codex runs (codex-plugin-cc's detached task worker, its app-server broker) are shown by codex(), not as a job
     return [(r[0], r[4]) for r in rows if r[0] in env and r[0] not in under
             and not re.search(r"/\.claude/\S*hooks/|openai-codex|codex-companion|app-server-broker|codex app-server|/\.codex/packages/", r[4])]
 
@@ -278,44 +293,198 @@ def detached(sid, root, rows):
 CODEX_STATE = os.path.expanduser("~/.claude/plugins/data/codex-openai-codex/state")
 
 
-def iso_secs(v):
-    try:
-        return datetime.datetime.fromisoformat(str(v).replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return None
+def codex_files():
+    """The plugin writes to its data folder, or to <temp>/codex-companion when its SessionStart hook never gave the
+    conversation CLAUDE_PLUGIN_DATA (Claude opened before the plugin was installed)."""
+    tmp = {tempfile.gettempdir(), "/tmp"}
+    if sys.platform == "darwin":
+        tmp.add(os.confstr(65537))  # _CS_DARWIN_USER_TEMP_DIR: over SSH TMPDIR may be unset
+    roots = {os.path.realpath(r) for r in [CODEX_STATE] + [os.path.join(d, "codex-companion") for d in tmp if d]}
+    return [f for r in roots for f in glob.glob(r + "/*/state.json")]
 
 
-def codex(sid, now=None):
-    """Codex runs this worker's Claude started, from codex-plugin-cc's own job records (state/<folder>-<hash>/state.json;
-    sessionId there is the Claude session id its SessionStart hook passes on). No model call.
-    -> [{"id","kind": coding|review,"title","since","ended","state": running|done,"write"}]: queued/running with its
-    pid alive, and ended less than 10 min ago (done: the card keeps it a moment, then drops it)."""
-    now, found = now or time.time(), []
-    for f in glob.glob(CODEX_STATE + "/*/state.json") if sid else []:
+CODEX_RECENT = 3600  # s: how far back codex_calls looks
+
+
+@functools.lru_cache(None)
+def codex_calls():
+    """[(start, end, session id)] of the Bash calls that may have started a Codex run, from this machine's transcripts
+    (subagents' count for their conversation). A call sent to the background lasts until its task notice."""
+    root, calls = os.path.expanduser("~/.claude/projects"), []
+    for f in glob.glob(root + "/**/*.jsonl", recursive=True):
+        going = {}
         try:
-            jobs = json.load(open(f)).get("jobs") or []
-        except (OSError, ValueError):
-            continue
-        for j in jobs:
-            if j.get("sessionId") != sid:
+            if os.path.getmtime(f) < time.time() - CODEX_RECENT - 600:  # 600: a call still running wrote its line up to 10 min before
                 continue
-            alive = j.get("status") in ("queued", "running")
-            if alive and j.get("pid"):
+            sid = re.sub(r"\.jsonl$", "", os.path.relpath(f, root).split(os.sep)[1])
+            for ln in open(f, "rb"):
+                if b"codex-companion" not in ln and not any(i.encode() in ln for i in going):
+                    continue
                 try:
-                    os.kill(int(j["pid"]), 0)
-                except PermissionError:
-                    pass
-                except (OSError, ValueError, OverflowError):
-                    alive = False  # its process is gone: a run cut off without a final record
-            ended = None if alive else iso_secs(j.get("completedAt") or j.get("updatedAt") or "")
-            if not alive and not (ended and now - ended < 600):
-                continue
-            found.append({"id": j.get("id"), "kind": "coding" if j.get("kind") == "task" else "review",
-                          # title is generic ("Codex Task"); summary says what
-                          "title": (j.get("summary") or j.get("title") or "")[:80], "state": "running" if alive else "done",
-                          "since": j.get("startedAt") or j.get("createdAt"), "ended": j.get("completedAt") or j.get("updatedAt") if not alive else None,
-                          "write": bool(j.get("write"))})
-    return found
+                    e = json.loads(ln)
+                    at = datetime.datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+                except (ValueError, KeyError):
+                    continue
+                if b"<task-notification>" in ln:
+                    calls += [(going.pop(i), at, sid) for i in list(going) if i.encode() in ln]
+                c = (e.get("message") or {}).get("content")
+                for x in c if isinstance(c, list) else []:
+                    if x.get("type") == "tool_use" and x.get("name") == "Bash":
+                        cmd = (x.get("input") or {}).get("command") or ""
+                        if "codex-companion" in cmd and re.search(r"\s(task|review|adversarial-review)\s", cmd):
+                            going[x["id"]] = at
+                    elif x.get("type") == "tool_result" and x.get("tool_use_id") in going:
+                        if not re.search(r"running in background with ID|moved to the background", json.dumps(x.get("content"))):
+                            calls.append((going.pop(x["tool_use_id"]), at, sid))
+        except (OSError, IndexError):
+            continue
+        calls += [(a, float("inf"), sid) for a in going.values()]
+    return calls
+
+
+def codex_caller(j):
+    """Session id of the one conversation that was in a Codex-starting call when this run was made (the run's id holds
+    that moment in ms), else None: with two such conversations nobody gets it.
+    shortcut: a run started by a script that hides codex-companion from the command stays unknown once it has ended."""
+    try:
+        made = int(str(j.get("id")).split("-")[1], 36) / 1000
+    except (IndexError, ValueError):
+        return None
+    if not 5 < time.time() - made < CODEX_RECENT:  # 5 s: let every conversation's own record of its call get written first
+        return None
+    who = {s for a, b, s in codex_calls() if a <= made <= b}
+    return who.pop() if len(who) == 1 else None
+
+
+def codex_owner(j):
+    """Claude session id of a job record. The same missing hook leaves sessionId empty: read it from the job's process
+    while that lives, else from the transcripts (codex_caller: runs of 20-30 s ended between two looks),
+    and keep it in STATE_DIR. None = unknown, shown on no card."""
+    if j.get("sessionId"):
+        return j["sessionId"]
+    kept = os.path.join(STATE_DIR, re.sub(r"[^A-Za-z0-9_-]", "-", str(j.get("id"))) + ".codex")
+    try:
+        return open(kept).read()
+    except OSError:
+        pass
+    sid = codex_env_sid(j) or (codex_caller(j) if j.get("workspaceRoot") else None)  # a partial record may only have lost its sessionId
+    if not sid:
+        return None
+    os.makedirs(STATE_DIR, exist_ok=True)
+    for f in glob.glob(os.path.join(STATE_DIR, "*.codex")):
+        try:
+            if time.time() - os.path.getmtime(f) > 86400:
+                os.remove(f)
+        except OSError:
+            pass  # another status run removed it first
+    with open(kept + f".{os.getpid()}", "w") as f:
+        f.write(sid)
+    os.replace(kept + f".{os.getpid()}", kept)
+    return sid
+
+
+def codex_env_sid(j):
+    try:
+        pid = int(j.get("pid") or 0)
+        if pid <= 0:
+            return None
+        if os.path.exists("/proc/self/environ"):
+            line = " ".join(open(f"/proc/{pid}/{n}", "rb").read().decode(errors="replace").replace("\0", " ") for n in ("cmdline", "environ"))
+        else:
+            line = subprocess.run(["ps", "-E", "-ww", "-o", "command=", "-p", str(pid)], capture_output=True, text=True).stdout
+    except (OSError, ValueError):
+        return None
+    ids = re.findall(r"(?:^|\s)CLAUDE_CODE_SESSION_ID=(\S+)", line)  # last one: the environment comes after the arguments
+    if "codex-companion" not in line or not ids:  # the pid may be someone else's by now
+        return None
+    return ids[-1]
+
+
+def codex_title(prompt, others):
+    """What a run was asked, told apart from its siblings: a line naming the scope or task, else the first line, but not one
+    the other runs' prompts have too (four reviews in a row all began "READ-ONLY CODE REVIEW. Do not edit…")."""
+    lines = [l.strip() for l in prompt.splitlines() if l.strip()]
+    lines = [l for l in lines if re.match(r"[#*\s]*(SCOPE|TASK|GOAL)\b", l, re.I)] + lines
+    return next((l for l in lines if l not in others), lines[0] if lines else "")
+
+
+def codex_jobs(sid):
+    """This conversation's Codex job records (whose: codex_owner), from codex-plugin-cc's own files: <folder>-<hash>/state.json
+    and each run's jobs/<id>.json. The run's own file wins: runs going at once overwrite each other's state.json, and
+    sessionId, startedAt, title or the whole record went missing there."""
+    def read(f):
+        try:
+            return json.load(open(f))
+        except (OSError, ValueError):  # caught mid-write
+            return {}
+    mine = []
+    for f in codex_files() if sid else []:
+        listed = {str(j.get("id")): j for j in read(f).get("jobs") or []}
+        jobs = os.path.join(os.path.dirname(f), "jobs")
+        for i in {*listed, *(os.path.basename(p)[:-5] for p in glob.glob(jobs + "/*.json"))}:
+            j = listed.get(i, {})
+            j = {**j, **{k: v for k, v in read(os.path.join(jobs, i + ".json")).items() if v is not None},
+                 **({"status": j["status"]} if j.get("status") in ("completed", "failed", "cancelled") else {})}
+            if j and codex_owner(j) == sid:
+                mine.append(j)
+    return mine
+
+
+def codex_text(j):
+    """The result as Codex wrote it ('' when there is none)."""
+    res = j.get("result") if isinstance(j.get("result"), dict) else {}
+    return j.get("rendered") or res.get("rawOutput") or j.get("errorMessage") or ""
+
+
+def codex_did(text):
+    """One line on what a run did, no model call: its last "Summary: …" line (ask for one when handing the job over), else the first
+    sentence that is no heading, nor a review's "Target:"/"Verdict:" line."""
+    lines = [re.sub(r"^[\s>*_-]+|[\s*_]+$", "", l).replace("**", "") for l in re.sub(r"```.*?(```|$)", "", text, flags=re.S).splitlines()]
+    said = [m.group(1).strip() for l in lines if (m := re.match(r"Summary\s*:\s*(\S.*)", l))]
+    if said:
+        return said[-1][:200]
+    plain = [l for l in lines if l and not re.match(r"#|(Target|Verdict):", l)]
+    first = next((l for l in plain if re.search(r"\w[)\"'`]*[.!?。](\s|$)", l)), plain[0] if plain else "")  # "Severity: Medium" is no sentence
+    return re.split(r"(?<=[.!?。])\s", first)[0][:200]
+
+
+def codex(sid):
+    """-> {"codex": runs still going, "codex_log": ended ones, newest first: the last 5 and any that ended in the last 30 min
+    (the panel keeps a box that long)}, no model call.
+    A run: {"id","kind": coding|review,"title","since"}; an ended one also "ended", "did" (codex_did) and "state": completed|
+    failed|cancelled|lost (its process went away without a final record). The result text is not here (read every 20 s): `codex <t> --id`."""
+    jobs, going, ended = codex_jobs(sid), [], []
+    prompts = {j.get("id"): ((j.get("request") or {}).get("prompt") or "")[:4000] for j in jobs}  # one can be 230 KB; the title is near the top
+    for j in jobs:
+        st = j.get("status")
+        if st in ("queued", "running") and j.get("pid"):
+            try:
+                os.kill(int(j["pid"]), 0)
+            except PermissionError:
+                pass
+            except (OSError, ValueError, OverflowError):
+                st = "lost"
+        (going if st in ("queued", "running") else ended).append((j, st))
+    when = lambda j: str(j.get("completedAt") or j.get("updatedAt") or "")  # ISO, UTC: compares as text
+    ended.sort(key=lambda x: when(x[0]), reverse=True)
+    recent = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(time.time() - 1800))
+
+    def run(j, **more):
+        others = {l.strip() for i, p in prompts.items() if i != j.get("id") for l in p.splitlines()}
+        title = codex_title(prompts[j.get("id")], others) or j.get("summary") or j.get("title") or ""
+        return {"id": j.get("id"), "kind": "coding" if j.get("write") else "review",  # a read-only task is a review
+                "title": title[:80], "since": j.get("startedAt") or j.get("createdAt"), **more}
+    return {"codex": [run(j, state="running", write=bool(j.get("write"))) for j, _ in going],
+            "codex_log": [run(j, state=st, ended=when(j), did=codex_did(codex_text(j)))
+                          for i, (j, st) in enumerate(ended) if i < 5 or when(j) >= recent]}
+
+
+def codex_result(sid, i):
+    """The result text of one of this conversation's runs, as Codex wrote it."""
+    j = next((j for j in codex_jobs(sid) if j.get("id") == i), None)
+    if not j:
+        return {"error": f"no such Codex run in this conversation: {i}"}
+    return {"id": i, "text": codex_text(j) or "no result"}
 
 
 CODEX_WINDOWS = {300: "5h", 10080: "Week", 43200: "30d"}
@@ -539,15 +708,23 @@ def news(seen, d):
     reply = d.get("reply") or ""
     # shortcut: a machine whose hook has no numbers yet (older install) is compared by reply/screen text; drop once all updated
     done = d.get("done", "r:%d:%s" % (len(reply), reply[-200:]))
+    if d.get("interrupted"):  # read from the transcript, not the hook: if wrong, the turn's real Stop (same number) must still count
+        done = f"{done}:esc"
     ask = d.get("ask", "q:" + json.dumps(d.get("questions") or (d.get("screen") or [])[-8:], ensure_ascii=False))
     j = d.get("job") or {}
     run = j.get("where") if j.get("what") and j.get("alive") is not False else None
-    cx = {c["id"]: c.get("title", "") for c in d.get("codex") or [] if c.get("id") and c.get("state", "running") == "running"}
+    cx = {c["id"]: c.get("title", "") for c in d.get("codex") or [] if c.get("id")}
+    since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())
     if not isinstance(seen, dict):  # first sight (or a watch.json from before the numbers)
-        return None, {"turn": done, "ask": ask, "job": run, "codex": cx}
-    keep = dict(seen)
-    if set(seen.get("codex") or {}) - set(cx):  # a Codex run the master could see has ended: its result waits in that worker
-        keep["codex"] = cx
+        return None, {"turn": done, "ask": ask, "job": run, "codex": cx, "codex_since": since,
+                      "codex_told": [c["id"] for c in d.get("codex_log") or []]}
+    ended = codex_ended(seen, d)
+    # a run missing from both lists for a moment (its record is being rewritten) stays, so its end still gets told
+    keep = {**seen, "codex": {**(seen.get("codex") or {}), **cx}, "codex_since": seen.get("codex_since") or since,
+            "codex_told": [*(seen.get("codex_told") or []), *(c["id"] for c in ended)][-500:]}
+    for c in d.get("codex_log") or []:
+        keep["codex"].pop(c["id"], None)
+    if ended:  # its result waits in that worker
         return "codex", keep
     if d.get("state") == "menu" and ask != seen.get("ask"):
         keep["ask"] = ask
@@ -560,9 +737,14 @@ def news(seen, d):
         return "end", keep
     if run and not seen.get("job") and d.get("state") == "idle":
         keep["job"] = run  # a job seen without a new turn: its end still gets told
-    if cx != (seen.get("codex") or {}):
-        keep["codex"] = cx  # a Codex run started: its end gets told
     return None, keep
+
+
+def codex_ended(seen, d):
+    """The ended Codex runs of this status to tell master: each once, also one that started and ended between two looks.
+    Not those that ended before the watch first saw this worker, unless it saw them running."""
+    ran, told, since = seen.get("codex") or {}, seen.get("codex_told") or [], seen.get("codex_since")
+    return [c for c in d.get("codex_log") or [] if c["id"] not in told and (c["id"] in ran or since and (c.get("ended") or "") >= since)]
 
 
 def probe(w, me):
@@ -619,8 +801,8 @@ def watch(folder, timeout, every=int(os.environ.get("DISPATCH_WATCH_EVERY", 20))
             d = probe(w, me)
             if not d or "state" not in d:
                 continue
-            seen_before = (seen.get(w["name"]) or {}).get("codex") if isinstance(seen.get(w["name"]), dict) else None
-            ev, keep = news(seen.get(w["name"]), d)
+            before = seen.get(w["name"])
+            ev, keep = news(before, d)
             if keep != seen.get(w["name"]):
                 seen[w["name"]] = keep
                 with open(sp + ".tmp", "w") as f:
@@ -628,8 +810,8 @@ def watch(folder, timeout, every=int(os.environ.get("DISPATCH_WATCH_EVERY", 20))
                 os.replace(sp + ".tmp", sp)
             if ev:
                 more = {"questions": d.get("questions"), "screen": d.get("screen", [])[-12:]} if ev == "menu" else brief(d.get("reply", ""))
-                if ev == "codex":  # done Codex runs: what they were, before keep dropped them
-                    more["codex_done"] = [t for i, t in (seen_before or {}).items() if i not in keep.get("codex", {})]
+                if ev == "codex":
+                    more["codex_done"] = [c.get("title", "") for c in codex_ended(before, d)]
                 out({"name": w["name"], "event": ev, "state": d["state"], "by": d.get("by") or "user", "id": d.get("id"),
                      "task": d.get("task", ""), **more, **({"job": d["job"]} if d.get("job") else {}),
                      **({"bg": d["bg"], "shells": d.get("shells")} if d.get("bg") else {}),
@@ -639,7 +821,7 @@ def watch(folder, timeout, every=int(os.environ.get("DISPATCH_WATCH_EVERY", 20))
 
 
 ap = argparse.ArgumentParser()
-ap.add_argument("cmd", choices=["status", "screen", "ask", "wait", "choose", "esc", "stop", "watch"])
+ap.add_argument("cmd", choices=["status", "codex", "screen", "ask", "wait", "choose", "esc", "stop", "watch"])
 ap.add_argument("target")
 ap.add_argument("n", nargs="?", type=int)
 ap.add_argument("--from", dest="sender")
@@ -666,7 +848,10 @@ if a.cmd == "status":
     n = len(sh)
     out({"state": st, "screen": s[-25:], "questions": h.get("questions") if st == "menu" else None, **(dd := doing(t)),
          **{k: h.get(k) for k in ("turn", "done", "ask", "by", "id", "interrupted") if k in h}, "step": h.get("step") or dd.get("step"),
-         "bg": n, "shells": sh, "stalled": stall(t) if n else "", "usage": usage(t), "job": jobs(t, dd.get("reply"), dd.get("sid")), "codex": codex(dd.get("sid")), "codex_usage": codex_usage()})
+         "bg": n, "shells": sh, "stalled": stall(t) if n else "", "usage": usage(t), "job": jobs(t, dd.get("reply"), dd.get("sid")), **codex(h.get("sid") or dd.get("sid")), "codex_usage": codex_usage()})
+if a.cmd == "codex":
+    r = codex_result((hooked(t) or {}).get("sid") or doing(t).get("sid"), a.id)
+    out(r, 1 if "error" in r else 0)
 if a.cmd == "screen":
     print("\n".join(screen(t, a.lines))); sys.exit(0)
 if a.cmd == "esc":

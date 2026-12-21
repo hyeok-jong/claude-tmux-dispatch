@@ -89,7 +89,7 @@ Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.
 python3 worker.py watch ~/dispatch-home --timeout 86400     # run in the background by the dispatch
 ```
 
-Every 20 s it runs `status` for each worker in `dispatch/board.json` (over ssh and docker too) and returns the first news as one JSON value: `event: "end"` (a turn ended; `by` = `dispatch` with the `id` from `ask`, `user` or `self`, plus the `summary`), `event: "menu"` (a question; `questions`), `event: "job"` (a Still running job it was told of has stopped) or `event: "codex"` (a Codex run the worker started has ended). It decides by the hook's turn and question numbers, not by comparing reply text, so each end and each question is told exactly once; `dispatch/watch.json` keeps what was told. A turn is told as soon as it ends even if Claude's own background shells are still running (it then carries `bg` and `shells`). Only one watch runs per folder (`dispatch/watch.pid`; a second returns `{"already": pid}`), and the Stop hook `watch_check.py` makes the dispatch start it again if it is off. The dispatch restarts it after handling each notice.
+Every 20 s it runs `status` for each worker in `dispatch/board.json` (over ssh and docker too) and returns the first news as one JSON value: `event: "end"` (a turn ended; `by` = `dispatch` with the `id` from `ask`, `user` or `self`, plus the `summary`), `event: "menu"` (a question; `questions`), `event: "job"` (a Still running job it was told of has stopped) or `event: "codex"` (Codex runs the worker started have ended, each told once, even one that started and ended between two checks). It decides by the hook's turn and question numbers, not by comparing reply text, so each end and each question is told exactly once; `dispatch/watch.json` keeps what was told. A turn is told as soon as it ends even if Claude's own background shells are still running (it then carries `bg` and `shells`). Only one watch runs per folder (`dispatch/watch.pid`; a second returns `{"already": pid}`), and the Stop hook `watch_check.py` makes the dispatch start it again if it is off. The dispatch restarts it after handling each notice.
 
 ### Reading the reply (`wait`, by hand)
 
@@ -125,7 +125,7 @@ Why not read the screen? It doesn't say when a reply ends, wraps long lines, and
 | `menu` (before the session) | the folder-trust and account screens, read from the screen: a `❯` line just above `enter to confirm` with its sibling options indented alike |
 | `unknown` | no state file for that pane: run `install.sh` on that machine |
 
-`status` also returns what the worker is on, read from the transcript tail (no model call): `task` (first line of the last request typed in, header removed), `step` (the last tool call, e.g. `Bash: run the tests`), `reply` (the last reply), `bg` and `shells` (Claude's own background shells still running under the pane, from the process tree: `[{min, cpu}]` each), `stalled` (background shells over 30 minutes with their whole process tree under 1% CPU — often a wait loop that will never end), `usage`, `job` (below), and `codex` / `codex_usage` (Codex runs this conversation started, from the Codex plugin's job records, and Codex's own limits from `~/.codex/sessions`; see the README).
+`status` also returns what the worker is on, read from the transcript tail (no model call): `task` (first line of the last request typed in, header removed), `step` (the last tool call, e.g. `Bash: run the tests`), `reply` (the last reply), `bg` and `shells` (Claude's own background shells still running under the pane, from the process tree: `[{min, cpu}]` each), `stalled` (background shells over 30 minutes with their whole process tree under 1% CPU — often a wait loop that will never end), `usage`, `job` (below), and `codex` / `codex_log` / `codex_usage` (Codex runs this conversation started, going and ended, from the Codex plugin's job records, and Codex's own limits from `~/.codex/sessions`; see the README).
 
 ### Answering a question (`choose`)
 
@@ -247,15 +247,24 @@ python3 $W ask web:0.0 --from "$FROM" --b64 "$(printf 'What does app.py do? One 
 ```
 
 ```json
+{"id": "3c9e01aa", "sent": true}
+```
+
+```bash
+python3 $W wait web:0.0 --id 3c9e01aa
+```
+
+```json
 {"id": "3c9e01aa", "session_id": "…", "summary": "Summary: app.py has one helper, redirect_target, that …", "chars": 412}
 ```
 
-That is the whole protocol. The dispatch Claude does exactly this, plus the bookkeeping.
+That is the whole protocol. The dispatch Claude does the same, with `watch` in place of `wait`, plus the bookkeeping.
 
 ### 5. Start the dispatch
 
 ```bash
 mkdir -p ~/dispatch-home/dispatch && cd ~/dispatch-home && git init -q
+printf 'dispatch/watch.*\ndispatch/board-state.json\ndispatch/transfer/\n' > .gitignore
 cat > dispatch/board.json <<EOF
 {
   "worker": "$HOME/.claude/skills/tmux-dispatch/scripts/worker.py",
@@ -282,14 +291,15 @@ Type into the dispatch conversation:
 
 What happens, as in the demo:
 
-![The dispatch sends both jobs; both cards switch to WORKING](images/master-working.png)
-
 1. The dispatch checks both panes with `status`, says in one line what it sends where, runs two `ask` commands (each returns at once) and keeps one `watch` running.
 2. The web worker wants to run the tests and its permission prompt comes up (it runs in the default permission mode). `watch` returns `event: menu`; the dispatch shows you the question:
 
-![The dispatch relays the worker's question and the board shows both workers Need!](images/master-relays-question.png)
+![The dispatch relays the worker's question and the board shows web on Need!](images/master-relays-question.png)
 
 3. You answer `1`. The dispatch runs `choose web:0.0 1` and starts `watch` again. Each further prompt (the edit, the commit) comes back the same way.
+
+![You answered 1; both cards are on WORKING](images/master-working.png)
+
 4. The trainer started `train.py` in the background and said it would check back. That turn is over (`watch` tells it). When the run ends, the trainer wakes up and writes a new turn, which `watch` tells as `by: self`:
 
 ![The trainer's pane: background run finished, val_acc reported with a Summary block](images/worker-trainer.png)
@@ -391,8 +401,8 @@ A made-up example: server A has computed a results table that server B's worker 
    # job to A, reply read from A's transcript
    ssh server-a "python3 - ask eval:0.0 --from '…' --b64 …" < worker.py      # → summary: "wrote results/table_a.csv"
    # carry the file through your PC; A and B never connect
-   scp server-a:~/proj/results/table_a.csv /tmp/table_a.csv
-   scp /tmp/table_a.csv server-b:~/proj/incoming/table_a.csv
+   scp server-a:~/proj/results/table_a.csv dispatch/transfer/2026-01-05_table-a/
+   scp dispatch/transfer/2026-01-05_table-a/table_a.csv server-b:~/proj/incoming/table_a.csv
    # job to B, naming where the file landed
    ssh server-b "python3 - ask eval:0.0 --from '…' --b64 …" < worker.py      # → summary: "2 metrics differ: …"
    ```
@@ -428,7 +438,7 @@ One Claude Code command stops after about 10 minutes. Ask the worker to run long
 ### Moving results between workers
 
 - Through git (default): A commits and pushes; the dispatch tells B to pull.
-- Through the dispatch machine: `scp a:path /tmp/x && scp /tmp/x b:path` (`docker cp` for containers). A and B never need to reach each other.
+- Through the dispatch machine: `scp a:path dispatch/transfer/<date>_<what>/`, then `scp` from there to `b:path` (`docker cp` for containers). Keep `dispatch/transfer/` out of git. A and B never need to reach each other.
 - Small things (a number, a path, a short answer) go from A's summary into B's next message. Ledger lines can show the handoff: `asked(← gpu): …`, drawn as an arrow on the board.
 
 ### When no tmux window can be opened
@@ -487,7 +497,7 @@ The badge shows Claude's own state, as the worker's state hook reports it:
 
 ### Files it writes
 
-`dispatch/board-state.json` (what the web board shows) and `dispatch/watch.json` (what `worker.py watch` already reported) in the dispatch folder; `~/.claude/dispatch-usage` in every home where the plugin runs; `~/.claude/dispatch-state/<pane>.json` (the state hook) on every worker machine. Keep the first two out of git.
+`dispatch/board-state.json` (what the web board shows) and `dispatch/watch.json` (what `worker.py watch` already reported) in the dispatch folder; `~/.claude/dispatch-usage` in every home where the plugin runs; `~/.claude/dispatch-state/<pane>.json` (the state hook) on every worker machine. Codex results you opened on the board are in `dispatch/codex/` (it ignores itself in git), files on their way between workers in `dispatch/transfer/`. Keep the first two and `dispatch/transfer/` out of git.
 
 ---
 

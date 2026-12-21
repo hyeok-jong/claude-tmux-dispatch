@@ -80,7 +80,7 @@ assert ns["pending_input"]("p") is False                         # a titled rule
 print("ok pending")
 
 # watch: what counts as news for the master — numbers from the worker's hook
-fr = {"json": json}
+fr = {"json": json, "time": __import__("time")}
 exec(src[src.index("def news("):src.index("def probe(")], fr)
 f = fr["news"]
 idle = {"state": "idle", "reply": "done", "bg": 0, "turn": 3, "done": 3, "ask": 1, "by": "dispatch"}
@@ -97,13 +97,23 @@ assert m[0] == "menu" and f(m[1], {**idle, "state": "menu", "ask": 2})[0] is Non
 old = {"state": "idle", "reply": "old hook reply", "bg": 0}                   # a machine with an older hook: no numbers
 assert f(f(None, old)[1], {**old, "reply": "new reply"})[0] == "end"
 assert f(None, idle)[0] is None and f("idle:3:x", idle)[0] is None  # an old watch.json string: baseline again
+# Codex: every end once, also a run that started and ended between two looks
+cxl = lambda *ids, at="2999-01-01T00:00:00Z": [{"id": i, "title": "t" + i, "ended": at} for i in ids]
+k = f(None, {**idle, "codex": [{"id": "a", "title": "ta"}], "codex_log": cxl("old")})[1]
+assert f(k, {**idle, "codex_log": cxl("old")})[0] is None          # a done run seen first is no news; "a" is in neither list for a moment: not ended
+ev, k = f(f(k, {**idle, "codex_log": cxl("old")})[1], {**idle, "codex_log": cxl("b", "a", "old")})
+assert ev == "codex" and k["codex_told"] == ["old", "b", "a"]        # the one it saw running and the one it never did
+assert f(k, {**idle, "codex_log": cxl("b", "a", "old")})[0] is None and f(k, {**idle, "codex_log": cxl("x", at="2026-01-01T00:00:00Z")})[0] is None  # once; an old conversation resumed: silent
+was = {"turn": 3, "ask": 1, "job": None, "codex": {"a": "ta"}}       # watch.json from before codex_told
+ev, k = f(was, {**idle, "codex_log": cxl("a", "z", at="2026-01-01T00:00:00Z")})
+assert ev == "codex" and k["codex_told"] == ["a"] and f(k, {**idle, "codex_log": cxl("a", "z", at="2026-01-01T00:00:00Z")})[0] is None
 print("ok watch")
 
 # Still running: a job left running outside Claude (nohup training)
 jn = {"re": re, "os": os}
 exec(src[src.index("JOB = "):src.index("def out(")], jn)
-live = jn["job"]("Training started.\n`Still running: pid=%d · M3 training · 14:30`\n\nSummary:\nTraining started." % os.getpid())
-assert live == {"where": "pid=%d" % os.getpid(), "pid": os.getpid(), "what": "M3 training", "eta": "14:30", "alive": True}, live
+live = jn["job"]("Training started.\n`Still running: pid=%d · model training · 14:30`\n\nSummary:\nTraining started." % os.getpid())
+assert live == {"where": "pid=%d" % os.getpid(), "pid": os.getpid(), "what": "model training", "eta": "14:30", "alive": True}, live
 assert jn["job"]("Still running: pid=999999999 · eval · 09:00")["alive"] is False
 assert jn["job"]("no line") == {}
 t5 = {**idle, "turn": 5, "done": 5, "job": live}
@@ -124,9 +134,19 @@ ev, k = f(k, {**t5, "job": {}})
 assert ev == "job" and f(k, {**t5, "job": {}})[0] is None          # an auto-found job vanished: told once
 print("ok job")
 
+# one line on what a Codex run did: its last Summary line, else the first sentence that is no heading
+cn = {"re": re}
+exec(src[src.index("def codex_did("):src.index("def codex(sid)")], cn)
+did = cn["codex_did"]
+assert did("Summary: first\n\nbody\n- **Summary:** fixed the second one\n") == "fixed the second one"
+assert did("# Codex Review\n\nTarget: working tree diff\nVerdict: ok\n\nThe change is fine. More text.\n") == "The change is fine."
+assert did("### F1\n\n- **Severity:** Medium\n\n```python\nx = [...]\nrun(). ok\n```\n**Problem:** It rounds first. Then\n") == "Problem: It rounds first."
+assert did("## Confirmed errors\n\nNone found.\n") == "None found." and did("") == "" and did("no summary here\n") == "no summary here"
+print("ok codex did")
+
 # detached: a process left running from the conversation carries its CLAUDE_CODE_SESSION_ID
 import subprocess, sys, time as _t
-dn = {"re": re, "os": os, "subprocess": subprocess}
+dn = {"re": re, "os": os, "subprocess": subprocess, "functools": __import__("functools")}
 exec(src[src.index("def secs("):src.index("def stalled(")] + src[src.index("def detached("):src.index("def jobs(")], dn)
 sid = "test-" + os.urandom(4).hex()
 nap = [sys.executable, "-c", "import time; time.sleep(60)", sid]   # python, not /bin/sleep: a Mac hides a system binary's env
@@ -146,8 +166,8 @@ finally:
     for x in hp:
         os.kill(x, 15)
 print("ok detached hook helper")
-if subprocess.run(["tmux", "ls"], capture_output=True).returncode:  # no tmux server: a new one would inherit the test env
-    print("ok detached (tmux case skipped: no tmux server)"); raise SystemExit
+import test_tmux
+test_tmux.private_server()  # not the user's list; already up with a clean env, so the session below does not get sid from it
 subprocess.run(["tmux", "new-session", "-d", "-s", sid, *nap], env={**os.environ, "CLAUDE_CODE_SESSION_ID": sid}, check=True)
 _t.sleep(1)
 tpid = int(subprocess.run(["tmux", "display", "-p", "-t", sid, "#{pane_pid}"], capture_output=True, text=True).stdout)

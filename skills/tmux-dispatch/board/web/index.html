@@ -72,12 +72,14 @@
   /* the Now label's own color, apart from the badge */
   .codex { --t: #14b8a6; display: flex; gap: 10px; align-items: center; margin: 8px 0 0 16px; padding: 6px 10px; border: 1px solid var(--t); border-radius: var(--r-s); font-size: 13px; }
   .codex pre { margin: 0; color: var(--t); line-height: 1.05; font-size: 12px; }
-  .codex b { color: var(--t); } .codex .cstate { color: var(--t); } .codex.done .cstate { color: var(--finished); }
+  .codex b { color: var(--t); } .codex .cstate { color: var(--t); } .codex .ok { color: var(--finished); } .codex .bad { color: var(--waiting); }
+  .clog { margin: 8px 0 0; font-size: 13px; } .clog > summary { color: #0f8f82; } .clog details { margin: 6px 0 0 12px; }
+  .clog summary { width: auto; overflow-wrap: anywhere; } .clog .bad { color: var(--waiting); } .clog p { margin: 6px 0 0 12px; overflow-wrap: anywhere; }
   .lines dt.l-working { color: var(--claude); } .lines dt.l-running { color: var(--accent); } .lines dt.l-done { color: var(--finished); }
   .lines dd { margin: 0; overflow: hidden; overflow-wrap: anywhere; }
   .lines .t { color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-right: 8px; }
   .empty { color: var(--ink-soft); }
-  .who { grid-column: 2 / 4; color: var(--ink-soft); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .who { grid-column: 2 / 4; color: var(--ink-soft); font-size: 13px; overflow-wrap: anywhere; }
 
   .foot { display: flex; align-items: flex-start; gap: 12px; }
   details { flex: 1; min-width: 0; }
@@ -161,7 +163,7 @@ setInterval(() => {
   if (still.matches) return
   tick = (tick + 1) % 1000
   for (const m of document.querySelectorAll('.mascot[data-state="busy"], .mascot[data-state="menu"]')) m.textContent = mascot(m.dataset.state, tick)
-  for (const m of document.querySelectorAll('.codex pre[data-state="running"]')) m.textContent = codexFace('running', tick)
+  for (const m of document.querySelectorAll('.codex pre:not([data-ended])')) m.textContent = codexFace(tick)
 }, 250)
 const KIND = { done: 'done', asked: 'asked', note: 'note', pending: 'asked', decided: 'done', job: 'asked', 'job done': 'done' }
 let data = null
@@ -176,30 +178,79 @@ const el = (tag, attrs = {}, ...kids) => {
 
 
 // account limits from worker.py (~/.claude/dispatch-usage); 90+ danger, 70+ warning
+// when a limit resets, local time (register.tsx resetText)
+function resetText(at) {
+  if (!at) return ''
+  const d = new Date(at * 1000), hm = d.toTimeString().slice(0, 5), left = at * 1000 - Date.now()
+  return left < 432e5 ? ` (${hm})` : left < 7 * 864e5 ? ` (${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${hm})` : ` (${d.getMonth() + 1}/${d.getDate()})`
+}
 function usedEl(u) {
-  const t = [u?.five != null ? `5h ${u.five}%` : '', u?.week != null ? `Week ${u.week}%` : ''].filter(Boolean).join(' · ')
+  const t = [u?.five != null ? `5h ${u.five}%${resetText(u.five_reset)}` : '', u?.week != null ? `Week ${u.week}%${resetText(u.week_reset)}` : ''].filter(Boolean).join(' · ')
   if (!t) return null
   const top = Math.max(u.five ?? 0, u.week ?? 0)
   return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Claude account limit used (5-hour, weekly)' }, t)
 }
 
-// Codex usage beside Claude's: "Codex 30d 2%", same levels (register.tsx codexUsageText)
+// Codex usage beside Claude's: "Codex 30d 2% (1/20)", same levels (register.tsx codexUsageText)
 function codexUsedEl(u) {
   if (!u?.length) return null
   const top = Math.max(...u.map(x => x.pct))
-  return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Codex account limit used' }, `Codex ${u.map(x => `${x.name} ${x.pct}%`).join(' · ')}`)
+  return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Codex account limit used' }, `Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')}`)
 }
 // a Codex run this worker's Claude started: a small teal box in its card, no number (dispatch cannot drive Codex) — register.tsx codexFace/codexState
 const CODEX_TYPE = ['│>_ │', '│> _│', '│>  │', '│>▌ │']
-const codexFace = (state, t) => ['╭───╮', state === 'running' ? CODEX_TYPE[t % CODEX_TYPE.length] : '│>✓ │', '╰┬─┬╯'].join('\n')
-function codexState(c, now = Date.now()) {
-  const mins = (a, b = now) => (a ? Math.max(0, Math.floor((b - Date.parse(a)) / 60000)) : null)
-  if (c.state === 'done') { const m = c.ended ? mins(c.since, Date.parse(c.ended)) : null; return m == null ? 'Done' : `Done · took ${m} min` }
-  const m = mins(c.since); return m == null ? 'Running' : `Running · ${m} min`
-}
-const codexBox = c => el('div', { class: `codex ${c.state === 'done' ? 'done' : ''}` },
-  el('pre', { 'aria-hidden': 'true', 'data-state': c.state }, codexFace(c.state, tick)),
+const codexFace = (t, ended) => ['╭───╮', ended ? (ended === 'completed' ? '│>✓ │' : '│>× │') : CODEX_TYPE[t % CODEX_TYPE.length], '╰┬─┬╯'].join('\n')
+const codexState = c => (c.since ? `Running · ${Math.max(0, Math.floor((Date.now() - Date.parse(c.since)) / 60000))} min` : 'Running')
+const codexBox = c => el('div', { class: 'codex' },
+  el('pre', { 'aria-hidden': 'true' }, codexFace(tick)),
   el('div', {}, el('b', {}, `Codex ${c.kind}`), el('div', { class: 'what' }, c.title || '-'), el('div', { class: 'cstate' }, codexState(c))))
+
+// ended Codex runs in the opened card and dispatch's ledger lines on them (register.tsx codexLogLine, codexNotes); the result
+// text is a file the pane kept, asked for only when unfolded
+const CODEX_END = { failed: 'Failed', cancelled: 'Cancelled', lost: 'Lost' }
+const codexTook = c => {
+  const min = Math.floor((Date.parse(c.ended ?? '') - Date.parse(c.since ?? '')) / 60000)
+  return Number.isNaN(min) ? '' : min < 1 ? '<1 min' : `${min} min`
+}
+// an ended run's box: 30 min from its end unless closed in the pane; view only here (register.tsx codexShown, codexDone)
+const codexShown = (list = [], closed = []) => list.filter(c => Date.now() - Date.parse(c.ended ?? '') < 30 * 60000 && !closed.includes(c.id))
+function codexDone(c) {
+  const at = Date.parse(c.ended ?? ''), took = codexTook(c)
+  return [CODEX_END[c.state] ?? 'Done', at ? new Date(at).toTimeString().slice(0, 5) : '', took && `took ${took}`].filter(Boolean).join(' · ')
+}
+const codexDoneBox = c => el('div', { class: 'codex' },
+  el('pre', { 'aria-hidden': 'true', 'data-ended': '' }, codexFace(0, c.state)),
+  el('div', {}, el('b', {}, `Codex ${c.kind}`), el('div', { class: c.did ? 'empty' : '' }, c.title || '-'), c.did ? el('div', { class: 'what' }, c.did) : null,
+    el('div', { class: `cstate ${c.state === 'completed' ? 'ok' : 'bad'}` }, codexDone(c))))
+function codexLogLine(c) {
+  const at = Date.parse(c.ended ?? '')
+  return [c.kind, c.title || '-', at ? new Date(at - new Date(at).getTimezoneOffset() * 60e3).toISOString().slice(5, 16).replace('T', ' ') : '',
+    codexTook(c), CODEX_END[c.state] ?? ''].filter(Boolean).join(' · ')
+}
+const codexText = new Map()
+const fold = (key, attrs, title, ...kids) => {  // a details whose open state outlives the 3 s redraw
+  const d = el('details', attrs, title, ...kids)
+  d.open = openDetails.has(key)
+  d.addEventListener('toggle', () => d.open ? openDetails.add(key) : openDetails.delete(key))
+  return d
+}
+function codexLogBox(name, runs, notes) {
+  if (!runs.length && !notes.length) return null
+  return fold(`${name}/codex`, { class: 'clog' }, el('summary', {}, `Codex history (${runs.length})`),
+    runs.map(c => {
+      const body = el('div', { class: 'reply', 'data-key': c.id }, codexText.get(c.id) ?? '…')
+      const d = fold(c.id, {}, el('summary', { class: c.state === 'completed' ? '' : 'bad' }, codexLogLine(c)), body)
+      const get = async () => {
+        if (!d.open || codexText.has(c.id)) return
+        const r = await fetch(`/api/codex?id=${encodeURIComponent(c.id)}`).catch(() => null)
+        if (r?.ok) codexText.set(c.id, (await r.json()).text)
+        body.textContent = codexText.get(c.id) ?? 'The result could not be read yet.'
+      }
+      d.addEventListener('toggle', get)
+      return d
+    }),
+    notes.map(e => el('p', {}, el('span', { class: 'empty' }, `ledger ${e.time} `), e.text)))
+}
 
 // a question screen: every question and option from the state hook, numbered as choose counts (register.tsx questionText)
 const questionText = qs => qs.map((q, i) => [
@@ -207,7 +258,7 @@ const questionText = qs => qs.map((q, i) => [
   ...(q.options ?? []).map((o, j) => `  ${j + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`),
 ].join('\n')).join('\n\n')
 
-function card({ name, n, state, running, now, reply, questions, role, where, who, lead, usage, codex, codexUsage, shells }) {
+function card({ name, n, state, running, now, reply, questions, role, where, who, lead, usage, codex, codexLog, codexNotes, codexUsage, shells }) {
   const [label, cls] = LOOK[state] ?? LOOK.error
   // the badge is Claude's own state; the label adds its Still running job: Working · Running · Done
   const lines = [[state === 'busy' ? 'Working' : running ? 'Running' : 'Done', now || el('span', { class: 'empty' }, 'Nothing yet')]]
@@ -233,8 +284,9 @@ function card({ name, n, state, running, now, reply, questions, role, where, who
       who || usage || codexUsage ? el('div', { class: 'who' }, who, who && usedEl(usage) ? ' · ' : '', usedEl(usage),
         codexUsedEl(codexUsage) && (who || usedEl(usage)) ? ' · ' : '', codexUsedEl(codexUsage)) : null),
     el('dl', { class: 'lines' }, lines.flatMap(([k, v]) => [el('dt', { class: `l-${k.toLowerCase()}` }, k), el('dd', {}, v)])),
-    ...(codex ?? []).map(codexBox),
-    ask || det ? el('div', { class: 'foot' }, ask, det) : null))
+    ...(codex ?? []).map(codexBox), ...codexShown(codexLog, data.codexClosed).map(codexDoneBox),
+    ask || det ? el('div', { class: 'foot' }, ask, det) : null,
+    codexLogBox(name, (codexLog ?? []).slice(0, 5), codexNotes ?? [])))
 }
 
 function render() {
@@ -253,7 +305,8 @@ function render() {
     const asked = lastOf(r.name, 'asked'), done = lastOf(r.name, 'done')
     const open = asked && (!done || entries.indexOf(asked) > entries.indexOf(done))
     const now = [open && asked.from && `${asked.from} →`, clean(r.activity)].filter(Boolean).join(' ')
-    return { name: r.name, n: r.n ?? i + 1, state, running: r.running, now, reply: r.reply, questions: r.questions, role: r.role, codex: r.codex, codexUsage: r.codexUsage, shells: r.shells,
+    return { name: r.name, n: r.n ?? i + 1, state, running: r.running, now, reply: r.reply, questions: r.questions, role: r.role, codex: r.codex, codexLog: r.codexLog,
+      codexNotes: entries.filter(e => e.who === r.name && e.kind === 'note' && /^Codex/.test(e.text)).slice(-5).reverse(), codexUsage: r.codexUsage, shells: r.shells,
       where: [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', info[r.name]?.project ?? w.project].filter(Boolean).join(' › '),
       who: whoLine(info[r.name]), lead: leads.has(r.name), usage: r.usage }
   })
@@ -300,7 +353,7 @@ function render() {
 // redrawing empties each scroller for a moment, which snaps it to the top: keep where the reader was
 function keepScroll(draw) {
   const boxes = () => [document.scrollingElement, document.getElementById('groups'), document.querySelector('aside'),
-    ...[...document.querySelectorAll('.reply')].map(r => Object.assign(r, { key: r.closest('article')?.querySelector('.name')?.textContent }))]
+    ...[...document.querySelectorAll('.reply')].map(r => Object.assign(r, { key: r.dataset.key ?? r.closest('article')?.querySelector('.name')?.textContent }))]
   const at = new Map(boxes().map(b => [b?.key ?? b, b?.scrollTop]))
   draw()
   for (const b of boxes()) { const y = at.get(b?.key ?? b); if (b && y) b.scrollTop = y }

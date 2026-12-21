@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult, Register } from 'claude-code'
 
-import type { CodexRun, Entry, Info, Question, Row, View } from '../types'
+import type { CodexDone, CodexRun, Entry, Info, Question, Row, View } from '../types'
 
 const PANE = 'dispatch-board'
 const POLL_MS = 20_000
@@ -19,10 +19,19 @@ let web: HookStream<ProcessSpawnChunk, ProcessSpawnResult> | undefined
 const INFO_MS = 300_000
 // true while the pane is closed (or could not be placed): the band above the prompt offers to open it again
 const closed = atom({ plugin: 'dispatch-board', key: 'closed' } as const, false)
+// ended Codex runs whose box the user closed: kept in dispatch/codex/closed.json, so a restart does not bring them back
+const codexClosed = atom({ plugin: 'dispatch-board', key: 'codexClosed' } as const, [])
 type Usage = NonNullable<Row['usage']>
-/** "5h 78% · Week 25%" from worker.py's usage (~/.claude/dispatch-usage); '' when the worker has none. */
-export const usageText = (u?: Usage) =>
-  [u?.five != null ? `5h ${u.five}%` : '', u?.week != null ? `Week ${u.week}%` : ''].filter(Boolean).join(' · ')
+/** When a limit resets, local time: " (18:50)" within 12 hours, " (Fri 17:00)" within a week, " (1/20)" later; '' without one. */
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+export function resetText(at?: number, now = Date.now()): string {
+  if (!at) return ''
+  const d = new Date(at * 1000), hm = d.toTimeString().slice(0, 5), left = at * 1000 - now
+  return left < 43_200_000 ? ` (${hm})` : left < 7 * 86_400_000 ? ` (${WEEKDAY[d.getDay()]} ${hm})` : ` (${d.getMonth() + 1}/${d.getDate()})`
+}
+/** "5h 78% (18:50) · Week 25% (Fri 17:00)" from worker.py's usage (~/.claude/dispatch-usage); '' when the worker has none. */
+export const usageText = (u?: Usage, now = Date.now()) =>
+  [u?.five != null ? `5h ${u.five}%${resetText(u.five_reset, now)}` : '', u?.week != null ? `Week ${u.week}%${resetText(u.week_reset, now)}` : ''].filter(Boolean).join(' · ')
 /** 90+ danger, 70+ warning. */
 export const usageColor = (u?: Usage) => {
   const top = Math.max(u?.five ?? 0, u?.week ?? 0)
@@ -105,7 +114,7 @@ export const replySummary = (reply?: string): string | undefined => {
   const parts = (reply ?? '').split(/^\s*\**Summary\**\s*[:：]/m)
   return parts.length < 2 ? undefined : parts[parts.length - 1]!.trim().replace(/\s*\n+\s*/g, ' ') || undefined
 }
-// "M3 training · 14:30", with late? once that local time has passed (within 12h, so an eta after midnight is not late)
+// "model training · 14:30", with late? once that local time has passed (within 12h, so an eta after midnight is not late)
 export const jobLine = (j: { what: string; eta?: string; alive?: boolean | null }, now = Date.now()) => {
   const m = (j.eta ?? '').match(/(\d\d?):(\d\d)/)
   const t = new Date(now), past = m ? ((t.getHours() * 60 + t.getMinutes() - (+m[1]! * 60 + +m[2]!)) % 1440 + 1440) % 1440 : 0 // minutes since eta
@@ -119,21 +128,48 @@ export const jobLine = (j: { what: string; eta?: string; alive?: boolean | null 
 export const CODEX_COLOR = '#14b8a6' // teal: apart from Claude's orange; a drawing of our own, not OpenAI's logo
 const CODEX_TOP = '╭───╮', CODEX_BOT = '╰┬─┬╯'
 const CODEX_TYPE = ['│>_ │', '│> _│', '│>  │', '│>▌ │'] // a prompt typing while it runs
-export function codexFace(state: string | undefined, t: number): string[] {
-  return [CODEX_TOP, state === 'running' ? CODEX_TYPE[t % CODEX_TYPE.length]! : '│>✓ │', CODEX_BOT]
+export function codexFace(t: number, ended?: string): string[] {
+  return [CODEX_TOP, ended ? (ended === 'completed' ? '│>✓ │' : '│>× │') : CODEX_TYPE[t % CODEX_TYPE.length]!, CODEX_BOT]
 }
-/** "Running · 12 min" while it runs, "Done · took 3 min" for a run that ended (kept 10 min) */
+/** "Running · 12 min" */
 export function codexState(c: CodexRun, now = Date.now()): string {
-  const mins = (a?: string | null, b = now) => (a ? Math.max(0, Math.floor((b - Date.parse(a)) / 60_000)) : undefined)
-  if (c.state === 'done') {
-    const m = c.ended ? mins(c.since, Date.parse(c.ended)) : undefined
-    return m == null ? 'Done' : `Done · took ${m} min`
-  }
-  const m = mins(c.since)
-  return m == null ? 'Running' : `Running · ${m} min`
+  return c.since ? `Running · ${Math.max(0, Math.floor((now - Date.parse(c.since)) / 60_000))} min` : 'Running'
 }
-/** "Codex 30d 2%" beside Claude's limits; the same 70/90 levels */
-export const codexUsageText = (u: Row['codexUsage'] = []) => (u.length ? `Codex ${u.map(x => `${x.name} ${x.pct}%`).join(' · ')}` : '')
+/** ended runs whose box still shows: 30 min from the end, unless closed */
+export const codexShown = (list: CodexDone[] = [], closed: string[] = [], now = Date.now()) =>
+  list.filter(c => now - Date.parse(c.ended ?? '') < 30 * 60_000 && !closed.includes(c.id ?? ''))
+/** the closed list after closing these boxes: only runs named here, so one that ends later shows again */
+export const codexShut = (old: string[], ids: string[]) => [...old.filter(x => !ids.includes(x)), ...ids].slice(-1000)
+/** minutes a run took: "12 min", "<1 min", '' when unknown */
+const codexTook = (c: CodexDone) => {
+  const min = Math.floor((Date.parse(c.ended ?? '') - Date.parse(c.since ?? '')) / 60_000)
+  return Number.isNaN(min) ? '' : min < 1 ? '<1 min' : `${min} min`
+}
+/** "Done · 19:40 · took 12 min", local time */
+export function codexDone(c: CodexDone): string {
+  const at = Date.parse(c.ended ?? ''), took = codexTook(c)
+  return [CODEX_END[c.state] ?? 'Done', at ? new Date(at).toTimeString().slice(0, 5) : '', took && `took ${took}`].filter(Boolean).join(' · ')
+}
+/** Text cut into lines of at most `width` cells, so a card knows its exact height; past `max` lines it ends in … */
+export function foldCells(s: string, width: number, max = 3): string[] {
+  const lines = ['']
+  for (const ch of s) {
+    if (cells(lines.at(-1)! + ch) > width) lines.push('')
+    lines[lines.length - 1] += ch
+  }
+  return lines.length > max ? [...lines.slice(0, max - 1), `${lines[max - 1]!.slice(0, -2)}…`] : lines
+}
+const CODEX_END: Record<string, string> = { failed: 'Failed', cancelled: 'Cancelled', lost: 'Lost' }
+/** "review · SCOPE (bundle 1 of 4) · 01-05 16:23 · 4 min · Failed": an ended run in the opened card, local time */
+export function codexLogLine(c: CodexDone): string {
+  const at = Date.parse(c.ended ?? '')
+  return [c.kind, c.title || '-', at ? new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(5, 16).replace('T', ' ') : '',
+    codexTook(c), CODEX_END[c.state] ?? ''].filter(Boolean).join(' · ')
+}
+/** dispatch's ledger lines on what became of them: "<worker> · note: Codex …", newest first */
+export const codexNotes = (list: Entry[], who: string) => list.filter(e => e.who === who && e.kind === 'note' && /^Codex/.test(e.text)).slice(-5).reverse()
+/** "Codex 30d 2% (1/20)" beside Claude's limits; the same 70/90 levels */
+export const codexUsageText = (u: Row['codexUsage'] = [], now = Date.now()) => (u.length ? `Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset, now)}`).join(' · ')}` : '')
 export const codexUsageColor = (u: Row['codexUsage'] = []) => usageColor({ five: Math.max(0, ...u.map(x => x.pct)) })
 export const running = (d: { state: string; job?: Job }) => d.state === 'idle' && !!d.job?.what && d.job.alive !== false
 // mine: this worker's ledger lines. Working: the open asked (a request typed by the user: its transcript line; woke on its own: the done of its last reply, or a later note such as "restarted, carries on").
@@ -246,6 +282,41 @@ async function readBoardFor($: { fs: { read: (p: string) => Promise<string> } })
   return boardCache
 }
 
+// An ended run's result: asked of its worker once, kept in dispatch/codex/<id>.json (the folder ignores itself in git), so
+// neither the 20 s status nor board-state.json carries it, and the web board still asks no worker.
+// shortcut: the files are never removed (about 10-20 KB a run); clean by age if the folder ever gets big.
+const codexFile = (id: string) => `${root}/dispatch/codex/${id}.json`
+const codexDir = async ($: EngineInterface) => {
+  await $.process.run(['mkdir', '-p', `${root}/dispatch/codex`])
+  await $.fs.write(`${root}/dispatch/codex/.gitignore`, '*\n')
+}
+const CLOSED = () => `${root}/dispatch/codex/closed.json`
+async function closeCodex($: EngineInterface, ids: string[]): Promise<void> {
+  await update($, codexClosed, old => codexShut(old, ids))
+  await codexDir($)
+  await $.fs.write(CLOSED(), JSON.stringify(await read($, codexClosed)))
+  await snapshot($)
+}
+const codexAsked = new Set<string>() // once per session: a run whose result cannot be read is not asked again every 20 s
+async function keepCodex($: EngineInterface, board: Board, script: string, list: Row[]): Promise<void> {
+  for (const r of list) for (const { id } of r.codexLog ?? []) {
+    const w = board.workers.find(x => x.name === r.name)
+    if (!w || !id || !/^[\w-]+$/.test(id) || codexAsked.has(id)) continue
+    codexAsked.add(id)
+    if (await $.fs.exists(codexFile(id))) continue
+    const args = ['codex', w.pane, '--id', id]
+    const got = await $.process.run(
+      w.host === 'local' ? ['python3', '-', ...args]
+        : ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.host, `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - ${args.join(' ')}`],
+      { stdin: script, timeoutMs: 25_000 }).catch(() => undefined)
+    let text: unknown
+    try { text = JSON.parse(got?.stdout.trim().split('\n').pop() || '{}').text } catch { /* not readable: shown as such */ }
+    if (typeof text !== 'string') continue
+    await codexDir($)
+    await $.fs.write(codexFile(id), JSON.stringify({ text }))
+  }
+}
+
 type Store = Parameters<typeof read>[0] & { fs: { write: (p: string, t: string) => Promise<unknown> } }
 // The web board is this pane in a browser: it shows exactly what the pane holds, written here, and asks no worker itself.
 async function snapshot($: Store): Promise<void> {
@@ -254,6 +325,7 @@ async function snapshot($: Store): Promise<void> {
     at: Date.now(),
     me: await read($, me),
     rows: await read($, rows),
+    codexClosed: await read($, codexClosed),
     info: await read($, info),
     log: await read($, log),
     decisions: openDecisions(await read($, log)),
@@ -280,6 +352,8 @@ export const register: Register = on => {
     root = base
     // a reload or a new session has no server child: the button starts off
     await update($, webOn, () => false)
+    const shut: unknown = await $.fs.read(CLOSED()).then(s => JSON.parse(s)).catch(() => [])
+    await update($, codexClosed, () => (Array.isArray(shut) ? shut.map(String) : []))
     await $.command.register({ name: 'workers', description: 'Show the dispatch workers pane' })
     const opened = await $.ui.open({ id: PANE, title: 'Dispatch' })
     await update($, closed, () => !opened.isPlaced)
@@ -309,7 +383,7 @@ export const register: Register = on => {
               return { ...base, state: d.state, running: running(d),
                 activity: nowLine(d, ledger.filter(e => e.who === w.name)), reply: d.reply ?? '', usage: d.usage,
                 ...(d.bg && d.shells?.length ? { shells: shellLine(d.shells) } : {}),
-                ...(d.codex?.length ? { codex: d.codex } : {}), ...(d.codex_usage?.length ? { codexUsage: d.codex_usage } : {}),
+                ...(d.codex?.length ? { codex: d.codex } : {}), ...(d.codex_log?.length ? { codexLog: d.codex_log } : {}), ...(d.codex_usage?.length ? { codexUsage: d.codex_usage } : {}),
                 ...(d.state === 'menu' && d.questions?.length ? { questions: d.questions } : {}) }
             } catch (err) {
               return { ...base, state: 'error', activity: String(err).slice(0, 120) }
@@ -318,6 +392,7 @@ export const register: Register = on => {
         )
         await update($, rows, () => fresh)
         await snapshot($)
+        void keepCodex($, board, script, fresh).catch(() => undefined)
       } catch (err) {
         $.ui.status(`dispatch-board: ${String(err).slice(0, 80)}`)
       } finally {
@@ -372,7 +447,7 @@ export const register: Register = on => {
     // animate only while someone works or waits on a question: an idle board does not redraw
     $.clock.every(FRAME_MS, async () => {
       const now = await read($, rows)
-      if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu' || r.codex?.some(c => c.state === 'running'))) await update($, tick, n => (n + 1) % 1000)
+      if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu' || r.codex?.length)) await update($, tick, n => (n + 1) % 1000)
     })
 
     return next(e)
@@ -435,7 +510,9 @@ export const register: Register = on => {
     const raw = await read($, rows)
     const list = raw
     const entries = await read($, log)
-    const { open, density = 2 } = await read($, view)
+    const { open, density = 2, codex: codexOpen } = await read($, view)
+    const shut = await read($, codexClosed)
+    const codexText = codexOpen ? await $.fs.read(codexFile(codexOpen)).then(s => String(JSON.parse(s).text)).catch(() => '') : ''
     const t = await read($, tick)
     const self = await read($, me)
     const infos = await read($, info)
@@ -459,10 +536,10 @@ export const register: Register = on => {
     const Meta = ({ name }: { name: string }) => density >= 2 ? (
       <Box flexDirection="column">
         <Text dimColor wrap="truncate-end">⌂ {where(name)}</Text>
-        <Text wrap="truncate-end"><Text dimColor>◇ {who(name)}</Text><Used name={name} /></Text>
+        <Text wrap="wrap"><Text dimColor>◇ {who(name)}</Text><Used name={name} /></Text>
       </Box>
     ) : (
-      <Text wrap="truncate-end"><Text dimColor>⌂ {where(name)} · {shortModel(infos[name]?.model) || '…'}</Text><Used name={name} /></Text>
+      <Text wrap="wrap"><Text dimColor>⌂ {where(name)} · {shortModel(infos[name]?.model) || '…'}</Text><Used name={name} /></Text>
     )
     const toggle = (what: string) => update($, view, v => ({ ...v, open: v.open === what ? '' : what }))
     const webIsOn = await read($, webOn)
@@ -490,7 +567,6 @@ export const register: Register = on => {
       await $.process.run(['open', url]).catch(() => $.process.run(['xdg-open', url])).catch(() => $.ui.toast(`web board: ${url}`))
     }
     const resize = (d: number) => update($, view, v => ({ ...v, density: Math.min(2, Math.max(0, (v.density ?? 2) + d)) }))
-    const metaRows = density >= 2 ? 2 : 1
 
     const colorOf = (who: string) => {
       const r = list.find(x => x.name === who)
@@ -562,6 +638,24 @@ export const register: Register = on => {
                 <Box flexDirection="column" borderStyle="round" borderColor="suggestion" paddingX={1}>
                   <Text color="suggestion" bold>Last reply</Text>
                   <Text wrap="wrap">{reply}</Text>
+                </Box>
+              ) : null
+            })()}
+            {(() => {
+              // ended Codex runs and what dispatch wrote of them in the ledger
+              const runs = (list.find(x => x.name === who)?.codexLog ?? []).slice(0, 5), notes = codexNotes(entries, who)
+              return runs.length || notes.length ? (
+                <Box flexDirection="column" borderStyle="round" borderColor={CODEX_COLOR} paddingX={1}>
+                  <Text color={CODEX_COLOR} bold>Codex history</Text>
+                  {runs.map(c => (
+                    <Box flexDirection="column">
+                      <Button key={`codex-${c.id}`} label="Codex result" onPress={() => update($, view, v => ({ ...v, codex: v.codex === c.id ? '' : c.id }))}>
+                        <Text wrap="wrap" color={c.state === 'completed' ? undefined : 'error'}>{codexOpen === c.id ? '▾' : '▸'} {codexLogLine(c)}</Text>
+                      </Button>
+                      {codexOpen === c.id && <Text wrap="wrap">{codexText || 'The result could not be read yet.'}</Text>}
+                    </Box>
+                  ))}
+                  {notes.map(n => <Text wrap="wrap"><Text dimColor>ledger {n.time} </Text>{n.text}</Text>)}
                 </Box>
               ) : null
             })()}
@@ -644,13 +738,27 @@ export const register: Register = on => {
           // Now shows the whole summary, wrapped; the tree beside the card needs its row count
           // shortcut: counts cells, not word breaks, so a word-wrapped line can run one row past the tree; fine for a guide line
           const nowText = `${nowLabel(r.state, r.running)}   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
-          const nowRows = Math.max(1, Math.ceil(cells(nowText) / Math.max(10, cols - 8 - (showMascot ? 10 : 0))))
-          const height = 2 + 1 + metaRows + nowRows + (r.shells ? 1 : 0) + (r.codex?.length ?? 0) * 5
+          const textCols = Math.max(10, cols - 8 - (showMascot ? 10 : 0)), rowsOf = (s: string) => Math.max(1, Math.ceil(cells(s) / textCols))
+          const nowRows = rowsOf(nowText)
+          // the limits with their reset times can run past the account line: it wraps, not cut
+          const used = [usageText(r.usage), codexUsageText(r.codexUsage)].filter(Boolean).map(s => ` · ${s}`).join('')
+          const metaRows = density >= 2 ? 1 + rowsOf(`◇ ${who(r.name)}${used}`) : rowsOf(`⌂ ${where(r.name)} · ${shortModel(infos[r.name]?.model) || '…'}${used}`)
+          // inside the box: margin 2, border 2, padding 2, face 5, gap 1
+          const ended = codexShown(r.codexLog, shut).map(c => ({ c, did: c.did ? foldCells(c.did, Math.max(10, textCols - 12)) : [] }))
+          // above the boxes: with 20 of them no scrolling to it
+          const closeAll = ended.length > 1 && (
+            <Box marginLeft={density === 0 ? 1 : showMascot ? 13 : 3} marginRight={1} justifyContent="space-between" gap={1} height={1}>
+              <Text wrap="truncate-end" color={CODEX_COLOR}>{ended.length} Codex runs ended</Text>
+              <Button key={`close-all-${r.name}`} label={`Close all ended Codex boxes of ${r.name}`} onPress={() => void closeCodex($, ended.map(x => x.c.id ?? ''))}>Close all</Button>
+            </Box>
+          )
+          const height = 2 + 1 + metaRows + nowRows + (r.shells ? 1 : 0) + (r.codex?.length ?? 0) * 5 + (closeAll ? 1 : 0) + ended.reduce((n, x) => n + 5 + x.did.length, 0)
           const isLast = i === list.length - 1
           if (density === 0) {
             return (
               <Box>
                 <Text dimColor>{isLast ? ' └─' : ' ├─'}</Text>
+                <Box flexDirection="column" flexShrink={1}>
                 <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={String(n)} onPress={() => toggle(r.name)}>
                   <Text wrap="wrap">
                     <Text color={color} bold>
@@ -661,8 +769,11 @@ export const register: Register = on => {
                     <Text> {pending?.from ? `${short(pending.from)}→ ` : ''}{r.activity}</Text>
                     {r.shells ? <Text color="suggestion"> └ {r.shells}</Text> : null}
                     {(r.codex ?? []).map(c => <Text color={CODEX_COLOR}> └ Codex {c.kind} · {c.title} · {codexState(c)}</Text>)}
+                    {ended.map(({ c }) => <Text color={c.state === 'completed' ? 'success' : 'error'}> └ Codex {c.kind} · {c.did || c.title} · {codexDone(c)}</Text>)}
                   </Text>
                 </Button>
+                {closeAll}
+                </Box>
               </Box>
             )
           }
@@ -672,8 +783,11 @@ export const register: Register = on => {
               <Box flexDirection="column" flexShrink={0}>
                 {tree.map(line => <Text dimColor>{line}</Text>)}
               </Box>
+              {/* the border is outside the card's button: a button cannot hold the Close buttons of the ended Codex boxes.
+                  The button brings its own 1-cell padding */}
+              <Box flexDirection="column" marginLeft={1} width={cols - 4} borderStyle="round" borderColor={open === r.name ? 'claude' : color}>
               <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={String(n)} onPress={() => toggle(r.name)}>
-                <Box width={cols - 4} borderStyle="round" borderColor={open === r.name ? 'claude' : color} paddingX={1} gap={1}>
+                <Box width={cols - 8} gap={1}>
                   <Mascot state={r.state} color={r.state === 'menu' ? 'error' : r.state === 'busy' ? 'claude' : 'inactive'} />
                   <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
                     <Box justifyContent="space-between" gap={1} height={1}>
@@ -698,18 +812,36 @@ export const register: Register = on => {
                     {(r.codex ?? []).map(c => (
                       <Box marginLeft={2} borderStyle="round" borderColor={CODEX_COLOR} paddingX={1} gap={1}>
                         <Box flexDirection="column" flexShrink={0}>
-                          {codexFace(c.state, t).map(line => <Text color={CODEX_COLOR}>{line}</Text>)}
+                          {codexFace(t).map(line => <Text color={CODEX_COLOR}>{line}</Text>)}
                         </Box>
                         <Box flexDirection="column" flexShrink={1} minWidth={0}>
                           <Text wrap="truncate-end"><Text color={CODEX_COLOR} bold>Codex {c.kind}</Text></Text>
                           <Text wrap="truncate-end">{c.title || '-'}</Text>
-                          <Text color={c.state === 'done' ? 'success' : CODEX_COLOR}>{codexState(c)}</Text>
+                          <Text color={CODEX_COLOR}>{codexState(c)}</Text>
                         </Box>
                       </Box>
                     ))}
                   </Box>
                 </Box>
               </Button>
+              {closeAll}
+              {ended.map(({ c, did }) => (
+                <Box marginLeft={showMascot ? 13 : 3} marginRight={1} borderStyle="round" borderColor={CODEX_COLOR} paddingX={1} gap={1}>
+                  <Box flexDirection="column" flexShrink={0}>
+                    {codexFace(t, c.state).map(line => <Text color={CODEX_COLOR}>{line}</Text>)}
+                  </Box>
+                  <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
+                    <Text wrap="truncate-end"><Text color={CODEX_COLOR} bold>Codex {c.kind}</Text></Text>
+                    <Text dimColor={did.length > 0} wrap="truncate-end">{c.title || '-'}</Text>
+                    {did.map(line => <Text wrap="truncate-end">{line}</Text>)}
+                    <Box justifyContent="space-between" gap={1} height={1}>
+                      <Text wrap="truncate-end" color={c.state === 'completed' ? 'success' : 'error'}>{codexDone(c)}</Text>
+                      <Button key={`close-${c.id}`} label="Close this Codex box" onPress={() => void closeCodex($, [c.id ?? ''])}>Close</Button>
+                    </Box>
+                  </Box>
+                </Box>
+              ))}
+              </Box>
             </Box>
           )
         })()}{historyBox(r.name)}</Box>)}

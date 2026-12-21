@@ -1,7 +1,8 @@
-"""Every dispatch fault seen so far, replayed on this machine: fake_claude.py in temporary tmux
-sessions, a temporary HOME and dispatch folder, the real worker.py / state_hook.py / watch_check.py. Touches no real
+"""Every dispatch fault seen so far, replayed on this machine: fake_claude.py on a tmux server
+of its own (test_tmux.py; each case closes its windows), a temporary HOME and dispatch folder, the real worker.py / state_hook.py / watch_check.py. Touches no real
 worker. Run: python3 -B test_regressions.py [name ...]   -> one line per case, a table at the end; exit 1 if any failed."""
 import json, os, shutil, subprocess, sys, tempfile, time, uuid
+import test_tmux
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 W, HOOK, FAKE, CHECK = (os.path.join(HERE, f) for f in ("worker.py", "state_hook.py", "fake_claude.py", "watch_check.py"))
@@ -9,8 +10,9 @@ TMP = tempfile.mkdtemp(prefix="dregr-")
 HOME = os.path.join(TMP, "home")
 DISP = os.path.join(TMP, "dispatch-home")
 os.makedirs(os.path.join(DISP, "dispatch"))
-ENV = dict(os.environ, HOME=HOME, DISPATCH_WATCH_EVERY="1")
-TAG = uuid.uuid4().hex[:6]
+TAG = "dregr" + uuid.uuid4().hex[:12]  # in the command line of everything a case leaves running
+test_tmux.private_server(TAG)
+ENV = dict(os.environ, HOME=HOME, TMPDIR=TMP, DISPATCH_WATCH_EVERY="1")
 panes = {}
 
 
@@ -21,8 +23,8 @@ def tm(*a):
 def open_pane(name, **env):
     d = os.path.join(TMP, "proj-" + name)
     os.makedirs(d, exist_ok=True)
-    s = f"dregr-{TAG}-{name}"
-    extra = [x for k, v in {"HOME": HOME, "FAKE_HOOK": HOOK, **env}.items() for x in ("-e", f"{k}={v}")]
+    s = f"{TAG}-{name}"
+    extra = [x for k, v in {"HOME": HOME, "FAKE_HOOK": HOOK, "FAKE_TAG": TAG, **env}.items() for x in ("-e", f"{k}={v}")]
     subprocess.run(["tmux", "new-session", "-d", "-s", s, "-x", "200", "-y", "50", "-c", d, *extra, sys.executable, FAKE], check=True)
     panes[name] = s + ":0.0"
     time.sleep(1.5)
@@ -377,7 +379,93 @@ def r_codex():
     assert status(p)["codex"] == []                          # record still says running, pid gone: not shown
 
 
-@case('a finished Codex run stays Done for 10 min · Codex limits', 'Codex box on the board', 'fake records (ended 2 and 20 min ago) + fake rollout rate_limits')
+@case('Codex runs of a Claude opened before the plugin was installed not shown', '',
+      'records in the temp folder + empty sessionId → only on that worker\'s card, by the process environment; write false = review; one codex event at the end')
+def r_codex_tmp():
+    p, q = open_pane("codextmp"), open_pane("codexother")
+    for x in (p, q):
+        ask(x, "SLEEP 0")
+    settle()
+    sid = status(p)["sid"]
+    fake = [sys.executable, "-c", "import time; time.sleep(90)", "/x/codex-companion.mjs", "task-worker", "faketmp-" + TAG]
+    subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *fake], env=dict(ENV, CLAUDE_CODE_SESSION_ID=sid))
+    time.sleep(1)
+    pid = int(subprocess.run(["pgrep", "-f", "task-worker faketmp-" + TAG], capture_output=True, text=True).stdout.split()[0])
+    st = os.path.join(TMP, "codex-companion/codex_review-0123456789abcdef")  # worker.py runs with TMPDIR=TMP here
+    os.makedirs(st)
+    now = lambda: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    job = {"id": "task-t", "kind": "task", "title": "Codex Task", "summary": "read-only review", "status": "running", "startedAt": now(), "pid": pid, "write": False}
+    lost = {**job, "id": "task-lost", "status": "completed", "completedAt": now(), "pid": None}  # ended before anyone looked: nobody's card
+    alien = {**job, "id": "task-alien", "pid": os.getpid()}                         # alive, but not a Codex process of this worker
+    put = lambda j: json.dump({"jobs": [j, lost, alien]}, open(st + "/state.json", "w"))
+    put(job)
+    try:
+        assert [(c["id"], c["kind"]) for c in status(p)["codex"]] == [("task-t", "review")], status(p)["codex"]
+        assert status(q)["codex"] == []
+        assert events(6, quiet=3) == []
+    finally:
+        os.kill(pid, 15)
+    put({**job, "status": "completed", "completedAt": now(), "pid": None})
+    ev = events(15)
+    assert [(e["name"], e["event"], e.get("codex_done")) for e in ev] == [("codextmp", "codex", ["read-only review"])], ev
+    d = status(p)
+    assert d["codex"] == [] and [(c["id"], c["state"], c["title"]) for c in d["codex_log"]] == [("task-t", "completed", "read-only review")], d["codex_log"]
+    assert status(q)["codex"] == [] and status(q)["codex_log"] == []
+    shutil.rmtree(os.path.join(TMP, "codex-companion"))
+
+
+@case('short Codex runs missed (on no card, end not told)', 'batches of 20-30 s runs',
+      'only ended records: session id lost in state.json / nowhere → the card of the conversation that was starting Codex then, one end; two such conversations: nobody')
+def r_codex_quick():
+    p, q = open_pane("codexquick"), open_pane("codexquick2")
+    for x in (p, q):
+        ask(x, "SLEEP 0")
+    settle()
+    sid, other = status(p)["sid"], status(q)["sid"]
+    iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t)) + ".%03dZ" % (t % 1 * 1000)
+    b36 = lambda n: (b36(n // 36) if n >= 36 else "") + "0123456789abcdefghijklmnopqrstuvwxyz"[n % 36]
+    t0 = time.time()
+
+    def call(s, i, start, end, text="23", cmd="for f in *.md; do node $C/codex-companion.mjs task --background --prompt-file $f; done > jobs.tsv"):
+        f = next(os.path.join(r, s + ".jsonl") for r, _, fs in os.walk(os.path.join(HOME, ".claude/projects")) if s + ".jsonl" in fs)
+        with open(f, "a") as fh:
+            fh.write(json.dumps({"type": "assistant", "timestamp": iso(start), "message": {"id": "m" + i, "content": [{"type": "tool_use", "id": i, "name": "Bash", "input": {"command": cmd}}]}}) + "\n")
+            fh.write(json.dumps({"type": "user", "timestamp": iso(end), "message": {"content": [{"type": "tool_result", "tool_use_id": i, "content": text}]}}) + "\n")
+    call(sid, "toolu_p", t0, t0 + 2)
+    call(other, "toolu_q1", t0, t0 + 2, cmd="node $C/codex-companion.mjs status task-abc")  # only looks at Codex: starts none
+    call(sid, "toolu_p2", t0 + 3, t0 + 5)
+    call(other, "toolu_q2", t0 + 3, t0 + 3.1, text="Command running in background with ID: b1.")  # goes on in the background
+    st = os.path.join(TMP, "codex-companion/codex_src-0123456789abcdef")
+    os.makedirs(st + "/jobs")
+    jobs = []
+    for name, at, s in (("quick", t0 + 1, None), ("both", t0 + 4, None), ("raced", t0 + 1, sid)):
+        j = {"id": f"task-{b36(int(at * 1000))}-{name}", "status": "completed", "createdAt": iso(at), "completedAt": iso(at + 20), "pid": None, "summary": "result line"}
+        jobs.append(j)
+        json.dump({**j, "workspaceRoot": "/x", "startedAt": iso(at), "write": False, "summary": name, "rendered": "ok", **({"sessionId": s} if s else {})}, open(f"{st}/jobs/{j['id']}.json", "w"))
+    json.dump({"jobs": jobs[:2] + [{**jobs[2], "createdAt": iso(t0 + 21)}]}, open(st + "/state.json", "w"))
+    time.sleep(10)
+    try:
+        d = status(p)
+        assert sorted(c["title"] for c in d["codex_log"]) == ["quick", "raced"] and all(c["since"] == iso(t0 + 1) for c in d["codex_log"]), d["codex_log"]
+        assert status(q)["codex_log"] == []
+        ev = events(15)
+        assert [(e["name"], e["event"], sorted(e.get("codex_done") or [])) for e in ev] == [("codexquick", "codex", ["quick", "raced"])], ev
+    finally:
+        shutil.rmtree(os.path.join(TMP, "codex-companion"))
+
+
+@case("Codex's helper left after a run counted as a Still running job", 'card stayed Running', 'codex-code-mode-host under an npm path + a child of it → no job')
+def r_codex_helper():
+    p = open_pane("codexhelp"); ask(p, "SLEEP 0"); settle()
+    nap = "import subprocess, sys, time; len(sys.argv) > 4 and subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)', sys.argv[4]]); time.sleep(60)"
+    host = [sys.executable, "-c", nap, "/n/node_modules/@openai/codex/node_modules/@openai/codex-linux-x64/vendor/x/bin/codex-code-mode-host", "--listen", "grpc+stdio://", "help-" + TAG]
+    subprocess.run(["sh", "-c", 'nohup "$@" >/dev/null 2>&1 &', "sh", *host], env=dict(ENV, CLAUDE_CODE_SESSION_ID=status(p)["sid"]))
+    time.sleep(1.5)
+    assert len(subprocess.run(["pgrep", "-f", "help-" + TAG], capture_output=True, text=True).stdout.split()) == 2
+    assert status(p)["job"] == {}, status(p)["job"]
+
+
+@case('ended Codex runs · Codex limits', 'Codex box on the board', 'fake records (ended now and 20 min ago) + fake rollout rate_limits')
 def r_codex_done_usage():
     p = open_pane("codexdone"); ask(p, "SLEEP 0"); settle()
     sid = status(p)["sid"]
@@ -385,7 +473,7 @@ def r_codex_done_usage():
     st = os.path.join(HOME, ".claude/plugins/data/codex-openai-codex/state/proj-done-0123456789abcdef")
     os.makedirs(st, exist_ok=True)
     base = {"kind": "review", "status": "completed", "sessionId": sid, "startedAt": iso(400)}
-    json.dump({"jobs": [{**base, "id": "r-new", "summary": "new", "completedAt": iso(120)},
+    json.dump({"jobs": [{**base, "id": "r-new", "summary": "new", "completedAt": iso(0)},
                         {**base, "id": "r-old", "summary": "old", "completedAt": iso(1200)}]}, open(st + "/state.json", "w"))
     rd = os.path.join(HOME, ".codex/sessions/2026/12/21")
     os.makedirs(rd, exist_ok=True)
@@ -395,11 +483,75 @@ def r_codex_done_usage():
         f.write(json.dumps({"payload": {"rate_limits": {"primary": rl(72.4, 300, time.time() + 99), "secondary": rl(5.0, 43200, time.time() - 1)}}}) + "\n")
     try:
         d = status(p)
-        assert [(c["id"], c["state"]) for c in d["codex"]] == [("r-new", "done")], (d["codex"], sid, d.get("sid"), os.listdir(os.path.dirname(st)))   # 2 min ago: Done; 20 min ago: gone
+        assert d["codex"] == [] and [c["id"] for c in d["codex_log"]] == ["r-new", "r-old"], d   # the box goes at once, the record stays
         assert [(u["name"], u["pct"]) for u in d["codex_usage"]] == [("5h", 72)], d["codex_usage"]  # the last line wins, a past reset is dropped
-        assert events(6, quiet=3) == []                                       # a done run seen first is no news
+        ev = events(8, quiet=3)  # the watch knew this worker: a run that ended since is told though never seen running, an older one is not
+        assert [(e["event"], e["codex_done"]) for e in ev] == [("codex", ["new"])], ev
     finally:
         shutil.rmtree(st); shutil.rmtree(os.path.join(HOME, ".codex"))
+
+
+@case('ended Codex runs all looked alike, titled by the first line of their result · result not on the card', 'four reviews at once',
+      'requests with the same preamble + failed, cancelled, lost → codex_log, title as first asked, codex --id only for that conversation')
+def r_codex_log():
+    p, q = open_pane("codexlog"), open_pane("codexlog2")
+    for x in (p, q):
+        ask(x, "SLEEP 0")
+    settle()
+    sid = status(p)["sid"]
+    st = os.path.join(HOME, ".claude/plugins/data/codex-openai-codex/state/proj-log-0123456789abcdef")
+    os.makedirs(st + "/jobs")
+    gone = subprocess.Popen(["true"]); gone.wait()
+    iso = lambda dt: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - dt))
+    jobs = []
+    for i, status_ in enumerate(["completed", "failed", "cancelled", "running", "completed", "completed"]):
+        j = {"id": f"task-{i}", "kind": "task", "title": "Codex Task", "status": status_, "sessionId": sid, "write": False, "pid": gone.pid if status_ == "running" else None,
+             "startedAt": iso(900 - i * 60), "updatedAt": iso(600 - i * 60), "summary": "## Confirmed errors",
+             "request": {"prompt": f"READ-ONLY CODE REVIEW. Do not edit.\n\nSCOPE (bundle {i}). a.py"}}
+        if i == 5:  # a review has no request in its record; its first summary is in the job file
+            del j["request"]
+        jobs.append(j)
+        json.dump({**j, "summary": "Review working tree diff", "rendered": f"result {i} " + "x" * 9000 + ("\n\nSummary: old line\n**Summary: Fixed the login error.**\n" if i == 4 else "")}, open(f"{st}/jobs/task-{i}.json", "w"))
+    json.dump({"jobs": jobs}, open(st + "/state.json", "w"))
+    try:
+        d = status(p)
+        assert [(c["id"], c["state"], c["title"]) for c in d["codex_log"]] == [("task-5", "completed", "Review working tree diff"),
+            ("task-4", "completed", "SCOPE (bundle 4). a.py"), ("task-3", "lost", "SCOPE (bundle 3). a.py"),
+            ("task-2", "cancelled", "SCOPE (bundle 2). a.py"), ("task-1", "failed", "SCOPE (bundle 1). a.py"),
+            ("task-0", "completed", "SCOPE (bundle 0). a.py")], d["codex_log"]  # the 6th too: all of the last 30 min
+        assert d["codex_log"][1]["did"] == "Fixed the login error.", d["codex_log"][1]
+        assert len(json.dumps(d["codex_log"])) < 2500 and "x" * 300 not in json.dumps(d)  # the text stays out of the 20 s status
+        assert w("codex", p, "--id", "task-1")[1]["text"].startswith("result 1 xxx")
+        assert "error" in w("codex", q, "--id", "task-1")[1] and status(q)["codex_log"] == []
+    finally:
+        shutil.rmtree(st)
+
+
+@case('quoted interrupt words read as Esc: an end told while still working', '', 'QUOTE 8: stays busy, one end')
+def r_quote():
+    p = open_pane("quote"); settle()
+    _, r = ask(p, "QUOTE 8")
+    time.sleep(4)
+    d = status(p)
+    assert d["state"] == "busy" and not d.get("interrupted"), d   # quoted words are not an Esc
+    ev = events(25)
+    assert [(e["event"], e.get("interrupted")) for e in ev] == [("end", None)] and ev[0]["id"] == r["id"], ev
+
+
+@case('a wrongly read Esc used up the turn number, the real end was missed', '', 'news(): esc end 25 → the real end 25 is told too')
+def r_esc_mark():
+    fr = {"json": json, "time": time}
+    src = open(W).read()
+    exec(src[src.index("def news("):src.index("def probe(")], fr)
+    news = fr["news"]
+    busy = {"state": "busy", "turn": 25, "done": 24, "ask": 3, "reply": "x"}
+    _, k = news(None, busy)
+    ev, k = news(k, {**busy, "state": "idle", "done": 25, "interrupted": True})
+    assert ev == "end"                                   # an Esc end is told once...
+    assert news(k, {**busy, "state": "idle", "done": 25, "interrupted": True})[0] is None
+    ev, k = news(k, {**busy, "state": "idle", "done": 25})
+    assert ev == "end", (ev, k)                          # ...and the turn's real Stop (same number) still is
+    assert news(k, {**busy, "state": "idle", "done": 25})[0] is None
 
 
 @case('a missing tmux pane died with ValueError', '', 'status · ask on a missing pane → no such pane error')
@@ -436,14 +588,11 @@ if __name__ == "__main__":
                 r[3](); r[4] = "pass"
             except Exception as e:
                 r[4], r[5] = "FAIL", f"{type(e).__name__}: {str(e)[:300]}"
+            finally:
+                test_tmux.end_sessions(); panes.clear()
+                subprocess.run(["pkill", "-f", TAG], capture_output=True)
             print(f"{r[4]}  {r[0]}  ({time.time() - t0:.0f}s) {r[5]}", flush=True)
     finally:
-        for p in panes.values():
-            tm("kill-session", "-t", p.split(":")[0])
-        for s in tm("ls", "-F", "#{session_name}").splitlines():
-            if s.startswith("fakejob-"):
-                tm("kill-session", "-t", s)
-        subprocess.run(["pkill", "-f", "fakejob"], capture_output=True)
         shutil.rmtree(TMP, ignore_errors=True)
     print("\n| fault | seen | how tested | result | note |\n|---|---|---|---|---|")
     for r in RESULTS:

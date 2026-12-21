@@ -17,15 +17,17 @@ now = time.time()
 iso = lambda m: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - m * 60))
 hm = lambda m: time.strftime("%H:%M", time.localtime(now + m * 60))
 day = time.strftime("%Y-%m-%d", time.localtime(now))
-usage = lambda f, w: {"five": f, "week": w}
+usage = lambda f, w: {"five": f, "five_reset": now + 2.2 * 3600, "week": w, "week_reset": now + 3.4 * 86400}
+codex_usage = [{"name": "5h", "pct": 23, "reset": now + 3.1 * 3600}, {"name": "Week", "pct": 9, "reset": now + 5.2 * 86400}]
+limiter = {"id": "task-1", "kind": "coding", "title": "add a token-bucket rate limiter to POST /login with tests", "since": iso(14)}
 
 W = {  # pane -> what worker.py status would say
     "web:0.0": {"state": "busy", "task": "fix the login redirect loop", "step": "Bash: npm test -- auth", "reply": "", "usage": usage(41, 18)},
     "api:0.0": {"state": "busy", "task": "add rate limiting to /login, have Codex write it", "step": "Bash: codex task", "reply": "",
                 "usage": usage(41, 18),
-                "codex": [{"id": "task-1", "kind": "coding", "title": "add a token-bucket rate limiter to POST /login with tests",
-                           "state": codex, "since": iso(14), "ended": iso(2) if codex == "done" else None, "write": True}],
-                "codex_usage": [{"name": "5h", "pct": 23}, {"name": "Week", "pct": 9}]},
+                **({"codex": [limiter]} if codex == "running" else
+                   {"codex_log": [{**limiter, "state": "completed", "ended": iso(2), "did": "Added the limiter to POST /login; 6 new tests pass."}]}),
+                "codex_usage": codex_usage},
     "train:0.0": {"state": "idle", "task": "train the baseline for 3 epochs", "reply": "Started training in tmux window `train-run`.\n\n"
                   f"Still running: pid=48213 · baseline training, 3 epochs · {hm(35)}\nSummary:\nBaseline training started (3 epochs).",
                   "job": {"where": "pid=48213", "pid": 48213, "what": "baseline training, 3 epochs", "eta": hm(35), "alive": True},
@@ -40,9 +42,11 @@ W = {  # pane -> what worker.py status would say
     "eval:0.0": {"state": "idle", "task": "review the eval script with Codex", "reply": "Codex found two issues; both fixed.\n\n"
                  "Summary:\nCodex review done: 2 issues fixed (seed not set, wrong split).\nEval suite passes on the new checkpoint (acc 0.871).",
                  "usage": usage(77, 34),
-                 "codex": [{"id": "review-1", "kind": "review", "title": "review eval/run_suite.py", "state": "done",
-                            "since": iso(9), "ended": iso(3)}],
-                 "codex_usage": [{"name": "5h", "pct": 23}, {"name": "Week", "pct": 9}]},
+                 "codex_log": [{"id": "review-2", "kind": "review", "title": "review eval/run_suite.py", "state": "completed",
+                                "since": iso(9), "ended": iso(3), "did": "Two issues: the seed is not set, and the test split is read twice."},
+                               {"id": "review-1", "kind": "review", "title": "review eval/metrics.py", "state": "failed",
+                                "since": iso(19), "ended": iso(17), "did": "Stopped: the file was moved while it was being read."}],
+                 "codex_usage": codex_usage},
     "data:0.0": {"state": "idle", "task": "rebuild the data index", "reply": "Index rebuilt; checking the shards in the background.\n\n"
                  "Summary:\nIndex rebuilt (12,480 files).", "bg": 1, "shells": [{"min": 23, "cpu": 0.4}], "usage": usage(12, 5)},
 }
@@ -61,7 +65,8 @@ json.dump(W, open(state, "w"))
 json.dump({k: dict(zip(("host", "project", "email", "plan", "model"), v), cwd="/home/dev/" + v[1]) for k, v in I.items()},
           open(os.path.join(folder, "infos.json"), "w"))
 fake = os.path.join(folder, "worker.py")
-open(fake, "w").write(f"import json, sys\nd = json.load(open({state!r})).get(sys.argv[-1])\n"
+open(fake, "w").write(f"import json, sys\nd = json.load(open({state!r})).get(sys.argv[2])\n"
+                      "if sys.argv[1] == 'codex': print(json.dumps({'id': sys.argv[-1], 'text': 'Example result of ' + sys.argv[-1]})); sys.exit()\n"
                       "print(json.dumps(dict({'screen': [], 'task': '', 'step': '', 'reply': '', 'bg': 0, 'job': {}}, **d) if d else {'error': 'no such pane'}))\n")
 names = [("web", "web app", "web:0.0", {}), ("api", "API server", "api:0.0", {}),
          ("gpu", "training", "train:0.0", {"host": "gpu-box"}), ("docs", "write-up", "docs:0.0", {}),

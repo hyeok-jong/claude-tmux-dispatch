@@ -31,7 +31,7 @@ assert req("/api/state", host=f"attacker.example:{port}")[0] == 403
 assert req("/api/confirm", {"name": "a", "sig": "x"})[0] == 501   # confirms are gone: no POST at all
 
 # a worker idle with a Still running job, and its board number, reach the page as the pane wrote them
-row = {"name": "trainer", "n": 2, "state": "idle", "running": True, "activity": "M3 training · 14:30 · late?"}
+row = {"name": "trainer", "n": 2, "state": "idle", "running": True, "activity": "model training · 14:30 · late?"}
 open(state, "w").write(json.dumps({"rows": [row]}))
 assert req("/api/state")[1]["rows"] == [row]
 page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")).read()
@@ -57,7 +57,16 @@ assert "${j + 1}. ${o.label}" in qt and "${i + 1}/${qs.length}" in qt   # same t
 assert "shells: r.shells" in page and "lines.push(['└ Shells'" in page   # shells left after a reply
 # Codex runs: a teal box per run in the worker card, no number; Codex limits beside Claude's
 assert "...(codex ?? []).map(codexBox)" in page and "codexUsage: r.codexUsage" in page and "--t: #14b8a6" in page
-assert "`Running · ${m} min`" in page and "`Done · took ${m} min`" in page and "'│>✓ │'" in page
-assert "`Codex ${u.map(x => `${x.name} ${x.pct}%`).join(' · ')}`" in page and "top >= 90 ? ' danger' : top >= 70 ? ' warn'" in page
+cx = page[page.index("const CODEX_TYPE"):page.index("// a question screen")]
+assert "`Running · ${" in cx and " min`" in cx
+assert "< 30 * 60000 && !closed.includes(c.id)" in cx and "codexShown(codexLog, data.codexClosed).map(codexDoneBox)" in page and "closeCodex" not in page   # view only
+assert "`Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')}`" in page and "${resetText(u.five_reset)}" in page and "${resetText(u.week_reset)}" in page and "top >= 90 ? ' danger' : top >= 70 ? ' warn'" in page
+# ended Codex runs: one line each in the state, the result only on request, by a plain id
+os.makedirs(os.path.join(folder, "dispatch", "codex"))
+open(os.path.join(folder, "dispatch", "codex", "task-1.json"), "w").write(json.dumps({"text": "## Confirmed errors"}))
+assert req("/api/codex?id=task-1") == (200, {"text": "## Confirmed errors"})
+assert [req("/api/codex?id=" + i)[0] for i in ("task-2", "", "..%2Fboard-state", "../board-state")] == [404] * 4
+assert req("/api/codex?id=task-1", host=f"attacker.example:{port}")[0] == 403
+assert "codexLogBox(name, (codexLog ?? []).slice(0, 5), codexNotes ?? [])" in page and "codexLog: r.codexLog" in page
 srv.shutdown()
 print("ALL PASS")

@@ -15,8 +15,10 @@ export type Row = {
   running?: boolean
   /** Claude idle with its own shells still running: "Shells 1 · 23 min · CPU 0%" (worker.py status shells) */
   shells?: string
-  /** Codex runs this worker's Claude started (codex-plugin-cc job records): running, or done less than 10 min ago */
+  /** Codex runs this worker's Claude started (codex-plugin-cc job records) that still run */
   codex?: CodexRun[]
+  /** its ended Codex runs, newest first (the last 5, and any of the last 30 min); the result text is in dispatch/codex/<id>.json, not here */
+  codexLog?: CodexDone[]
   /** that machine's Codex account limits (~/.codex/sessions rollout rate_limits): "30d" 2% */
   codexUsage?: { name: string; pct: number; reset?: number }[]
   /** on a question screen (state menu): the questions and options the worker's state hook saw (AskUserQuestion input) */
@@ -25,7 +27,10 @@ export type Row = {
 }
 
 /** One Codex run from worker.py status `codex`. */
-export type CodexRun = { id?: string; kind: string; title?: string; state?: 'running' | 'done'; since?: string; ended?: string | null }
+export type CodexRun = { id?: string; kind: string; title?: string; since?: string }
+
+/** One ended Codex run from worker.py status `codex_log`; lost = its process went away without a final record. */
+export type CodexDone = CodexRun & { state: 'completed' | 'failed' | 'cancelled' | 'lost'; ended?: string; /** what it did, one line */ did?: string }
 
 /** One AskUserQuestion question, as the tool got it. */
 export type Question = { question: string; header?: string; multiSelect?: boolean; options?: { label: string; description?: string }[] }
@@ -37,10 +42,10 @@ export type Entry = { time: string; who: string; kind: string; text: string; fro
 export type Info = { host?: string; project?: string; email?: string; plan?: string; model?: string }
 
 /** What the history area shows: '' nothing, 'all', or one worker's name. */
-export type View = { open: string; density?: number } // density 2 full, 1 compact, 0 one line
+export type View = { open: string; density?: number; codex?: string } // density 2 full, 1 compact, 0 one line; codex: the run whose result is unfolded
 
 declare module 'claude-code' {
   interface PluginState {
-    'dispatch-board': { rows: Shaped<Row[]>; log: Shaped<Entry[]>; view: View; tick: number; me: string; info: Shaped<Record<string, Info>>; web: boolean; closed: boolean }
+    'dispatch-board': { rows: Shaped<Row[]>; log: Shaped<Entry[]>; view: View; tick: number; me: string; info: Shaped<Record<string, Info>>; web: boolean; closed: boolean; codexClosed: string[] }
   }
 }
