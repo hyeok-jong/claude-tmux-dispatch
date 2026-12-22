@@ -121,15 +121,23 @@ def screen(t, lines=40):
 STATE_DIR = os.path.expanduser("~/.claude/dispatch-state")  # written by state_hook.py (install.sh puts it on every machine)
 
 
-def interrupted_after(t, at):
+def convo(t, sid=None):
+    """The record of this pane's own conversation: the session id its state hook wrote, else the folder's newest.
+    Two panes in one folder once showed each other's reply and end (2026-12-22).
+    shortcut: a pane without the hook still takes the newest; one worker per folder there."""
+    for f in [os.path.join(projdir(t), sid + ".jsonl")] + glob.glob(os.path.expanduser(f"~/.claude/projects/*/{sid}.jsonl")) if sid else []:
+        if os.path.exists(f):
+            return f
+    files = glob.glob(projdir(t) + "/*.jsonl")
+    return max(files, key=os.path.getmtime) if files else None
+
+
+def interrupted_after(t, at, sid=None):
     """Esc (on a question or mid-work) runs no hook; the transcript gets '[Request interrupted by user' (tested on a real pane).
     Only Claude Code's own marker counts: a user entry whose text starts with it, with no assistant entry after it.
     The words anywhere else (a prompt or tool result quoting them, an earlier turn) once ended a working turn."""
-    files = glob.glob(projdir(t) + "/*.jsonl")
-    if not files:
-        return False
-    path = max(files, key=os.path.getmtime)
-    if os.path.getmtime(path) < at:
+    path = convo(t, sid)
+    if not path or os.path.getmtime(path) < at:
         return False
     with open(path, "rb") as fh:
         fh.seek(max(0, os.path.getsize(path) - 400_000))
@@ -162,7 +170,7 @@ def hooked(t):
         h = json.load(open(os.path.join(STATE_DIR, pane + ".json")))
     except (OSError, ValueError):
         return None
-    if h.get("state") in ("menu", "busy") and interrupted_after(t, h.get("at", 0)):
+    if h.get("state") in ("menu", "busy") and interrupted_after(t, h.get("at", 0), h.get("sid")):
         h.update(state="idle", done=h.get("turn"), interrupted=True)  # Esc ended that turn: no Stop hook comes for it, nor a reply
     return h
 
@@ -606,12 +614,11 @@ def projdir(t):
 
 
 def doing(t):
-    """What the worker is on, from the tail of its newest transcript (no model call):
+    """What the worker is on, from the tail of its own transcript (convo(), no model call):
     task = first line of the last request typed in, step = what its last tool call does."""
-    files = glob.glob(projdir(t) + "/*.jsonl")
-    if not files:
+    path = convo(t, (hooked(t) or {}).get("sid"))
+    if not path:
         return {}
-    path = max(files, key=os.path.getmtime)
     size = os.path.getsize(path)
     for start in (max(0, size - 3_000_000), 0):  # the last typed request may be further back: then read it all
         with open(path, "rb") as fh:
@@ -653,10 +660,9 @@ def wait(t, mid, timeout, since):
     tag = ("#" + (mid or "")).encode()
     proj, path, pos, buf = projdir(t), None, 0, b""
     if mid is None:
-        files = glob.glob(proj + "/*.jsonl")
-        if not files:
+        path = convo(t, (hooked(t) or {}).get("sid"))
+        if not path:
             out({"error": "no conversation record for this pane"}, 2)
-        path = max(files, key=os.path.getmtime)  # the open conversation is the one written last
         pos = os.path.getsize(path)
     texts, last = {}, None
     read = mid is None  # with an id, a turn counts only once the message was read (not just queued)
@@ -707,7 +713,7 @@ def wait(t, mid, timeout, since):
 def news(seen, d):
     """What in this status the master has not been told -> (event or None, what to keep in watch.json). Numbers from the
     worker's hook, not reply text: "end" once per finished turn (done), "menu" once per question (ask), "job" once when
-    a Still running job the master was told of stops running. seen None = first sight: only the baseline.
+    a Still running job the master was told of stops running and nothing else runs, only while the worker is idle. seen None = first sight: only the baseline.
     A turn is told as soon as it ends, even with Claude's own shells still running (they go along as bg/shells): a stuck
     shell once kept a finished reply from the master for 20 min. If they later wake the worker, that turn is told too."""
     reply = d.get("reply") or ""
@@ -734,13 +740,17 @@ def news(seen, d):
     if d.get("state") == "menu" and ask != seen.get("ask"):
         keep["ask"] = ask
         return "menu", keep
-    if seen.get("job") and seen["job"] != run:  # the job the master was told of has stopped
+    idle, same_turn = d.get("state") == "idle", done == seen.get("turn")
+    if seen.get("job") and seen["job"] != run and idle and same_turn:  # the job the master was told of has stopped
         keep["job"] = run
-        return "job", keep
-    if d.get("state") == "idle" and done != seen.get("turn"):
+        # told only when nothing is left running: auto jobs swap first pids while the rest still run, and a busy
+        # worker's ends ride on its turn's end (one worker woke the master ~6 times in 10 min)
+        if not run:
+            return "job", keep
+    if idle and not same_turn:
         keep.update(turn=done, job=run)
         return "end", keep
-    if run and not seen.get("job") and d.get("state") == "idle":
+    if run and not seen.get("job") and idle:
         keep["job"] = run  # a job seen without a new turn: its end still gets told
     return None, keep
 
@@ -764,6 +774,21 @@ def probe(w, me):
         return json.JSONDecoder().raw_decode(r.stdout)[0]
     except Exception:
         return None
+
+
+def peek(panes):
+    """{pane: [state, turn, done, ask]} from the state hooks, for all panes at once: one tmux call and one small file
+    each, no ps and no transcript. Watch and the panel look here on every 10 s mark of the clock and take the full status of a pane only when
+    this changed (a question showed up to 20 s late; one full status of 7 panes costs 1.3 CPU s)."""
+    ids = dict(l.split(" ", 1) for l in tm("list-panes", "-a", "-F", "#{session_name}:#{window_index}.#{pane_index} #{pane_id}").splitlines() if " " in l)
+    got = {}
+    for t in panes:
+        try:
+            h = json.load(open(os.path.join(STATE_DIR, ids.get(t, "?").lstrip("%") + ".json")))
+            got[t] = [h.get(k) for k in ("state", "turn", "done", "ask")]
+        except (OSError, ValueError):
+            got[t] = None
+    return got
 
 
 def watching(pidf):
@@ -796,13 +821,26 @@ def watch(folder, timeout, every=int(os.environ.get("DISPATCH_WATCH_EVERY", 20))
     except Exception:
         seen = {}
     me, end = os.path.abspath(__file__), time.time() + timeout
+    # The looks fall on the machine clock's 10 s marks (:00 :10 :20 …), not counted from when watch started, so watch, the
+    # panel change together. The first look is at once and full.
+    fast = max(1, min(every, int(os.environ.get("DISPATCH_WATCH_FAST", 10))))
+    per, sig, first = max(1, round(every / fast)), {}, True
     while time.time() < end:
         try:
             workers = json.load(open(cfg)).get("workers", [])  # read again each round: a worker taken off is not watched
         except (OSError, ValueError):  # caught mid-write: try next round instead of dying silently
             time.sleep(every)
             continue
+        # every mark: the hooks' state of this machine's panes, read at once; a full status only of those that changed.
+        # every `every` s (the marks :00 :20 :40): a full status of all (SSH and docker workers only then, as before).
+        full, first = first or int(time.time() // fast) % per == 0, False
+        try:
+            now = peek([w["pane"] for w in workers if w.get("host", "local") == "local"])
+        except Exception:
+            now = {}
         for w in workers:
+            if not full and (w.get("host", "local") != "local" or now.get(w["pane"]) == sig.get(w["pane"])):
+                continue
             d = probe(w, me)
             if not d or "state" not in d:
                 continue
@@ -821,12 +859,13 @@ def watch(folder, timeout, every=int(os.environ.get("DISPATCH_WATCH_EVERY", 20))
                      "task": d.get("task", ""), **more, **({"job": d["job"]} if d.get("job") else {}),
                      **({"bg": d["bg"], "shells": d.get("shells")} if d.get("bg") else {}),
                      **({"interrupted": True, "note": "stopped with Esc: the summary is the reply before"} if d.get("interrupted") else {})})
-        time.sleep(every)
+        sig = now
+        time.sleep(fast - time.time() % fast + 0.02)  # to just past the next mark
     out({"timeout": True}, 1)
 
 
 ap = argparse.ArgumentParser()
-ap.add_argument("cmd", choices=["status", "codex", "screen", "ask", "wait", "choose", "esc", "stop", "watch"])
+ap.add_argument("cmd", choices=["status", "codex", "screen", "ask", "wait", "choose", "esc", "stop", "watch", "peek"])
 ap.add_argument("target")
 ap.add_argument("n", nargs="?", type=int)
 ap.add_argument("--from", dest="sender")
@@ -844,6 +883,8 @@ FULL = a.full
 t = a.target
 if a.cmd == "watch":
     watch(t, a.timeout)
+if a.cmd == "peek":  # target: pane names joined by commas
+    out(peek(t.split(",")))
 must_be_claude(t)
 text = base64.b64decode(a.b64).decode() if a.b64 else None
 

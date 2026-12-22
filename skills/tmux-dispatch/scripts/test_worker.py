@@ -24,7 +24,8 @@ print("ok")
 
 # wait --id: the reply is the turn after the message is read, not the turn running when it was queued
 import json, os, tempfile, types
-wsrc = src[src.index("def wait("):src.index("ap = argparse.ArgumentParser()")]
+csrc = src[src.index("def convo("):src.index("def interrupted_after(")]  # which record is the pane's: used by wait, doing, hooked
+wsrc = csrc + src[src.index("def wait("):src.index("ap = argparse.ArgumentParser()")]
 class Done(Exception): pass
 def run_wait(lines):
     d = tempfile.mkdtemp()
@@ -32,7 +33,7 @@ def run_wait(lines):
         f.write("\n".join(json.dumps(x) for x in lines) + "\n")
     def out(x, code=0): raise Done(x)
     w = {"glob": __import__("glob"), "os": os, "json": json, "time": __import__("time"), "out": out,
-         "projdir": lambda t: d, "state": lambda t: ("busy", []), "screen": lambda t, n: [], "brief": lambda x: {"summary": x}}
+         "projdir": lambda t: d, "hooked": lambda t: None, "state": lambda t: ("busy", []), "screen": lambda t, n: [], "brief": lambda x: {"summary": x}}
     exec(wsrc, w)
     try:
         w["wait"]("p", "abcd1234", 5, 0)
@@ -224,7 +225,7 @@ print("ok hook")
 # hooked(): Esc runs no hook, the transcript's interrupt line after the hook's time ends menu/busy (tested on a real pane)
 tr = tempfile.mkdtemp()
 ns2 = dict(hk, tm=lambda *x: "%7", projdir=lambda t: tr, STATE_DIR=os.path.join(home, ".claude/dispatch-state"))
-exec(src[src.index("def interrupted_after"):src.index("def plain_options")], ns2)
+exec(src[src.index("def convo("):src.index("def plain_options")], ns2)
 fire("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": two})
 assert ns2["hooked"]("p")["state"] == "menu"
 at = json.load(open(os.path.join(home, ".claude/dispatch-state/7.json")))["at"]
@@ -252,8 +253,8 @@ print("ok watch bad folder")
 
 # the compaction summary is no request: a dispatch turn stays by=dispatch; an indented /clear echo is no request either
 import json as _j
-dd = {"glob": __import__("glob"), "os": os, "json": _j}
-exec(src[src.index("def doing("):src.index("def wait(")], dd)
+dd = {"glob": __import__("glob"), "os": os, "json": _j, "hooked": lambda t: None}
+exec(csrc + src[src.index("def doing("):src.index("def wait(")], dd)
 td = _tf.mkdtemp()
 with open(os.path.join(td, "s.jsonl"), "w") as f:
     for e in [{"type": "user", "message": {"content": "[dispatch · m · p · 01:00 UTC+0900 · #1]\n(Sent by a dispatch Claude on the user's behalf.)\nbuild v36"}},
@@ -262,6 +263,15 @@ with open(os.path.join(td, "s.jsonl"), "w") as f:
               {"type": "assistant", "message": {"id": "a", "content": [{"type": "text", "text": "done\n\nSummary:\nv36 built"}]}}]:
         f.write(_j.dumps(e, ensure_ascii=False) + "\n")
 dd["projdir"] = lambda t: td
+with open(os.path.join(td, "mine.jsonl"), "w") as f:  # two panes in one folder: the hook's session id picks the record, not the newest
+    f.write(_j.dumps({"type": "user", "message": {"content": "my task"}}) + "\n")
+os.utime(os.path.join(td, "mine.jsonl"), (1, 1))
+dd["hooked"] = lambda t: {"sid": "mine"}
+assert dd["doing"]("x")["task"] == "my task" and dd["doing"]("x")["sid"] == "mine"
+dd["hooked"] = lambda t: {"sid": "gone"}             # no such record (hook from before a move): the newest, as before
+assert dd["doing"]("x")["sid"] == "s"
+print("ok own record by session id")
+dd["hooked"] = lambda t: None
 got = dd["doing"]("x")
 assert "by" not in got and got["task"] == "build v36", got   # who asked comes from the hook now
 print("ok doing compaction")

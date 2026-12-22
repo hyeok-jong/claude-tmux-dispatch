@@ -5,6 +5,14 @@ import type { CodexDone, CodexRun, Entry, Info, Question, Row, View } from '../t
 
 const PANE = 'dispatch-board'
 const POLL_MS = 20_000
+// The looks fall on the machine clock's 10 s marks (:00 :10 :20 …), not counted from when the pane opened, so the pane and
+// watch change together. Every mark: this machine's panes, the hooks' state read
+// at once (worker.py peek), a full status only of those that changed. Every POLL_MS mark (:00 :20 :40): a full status of all.
+const MARK_MS = 10_000
+/** ms until the next mark of the clock */
+export const untilMark = (now: number, step = MARK_MS) => step - (now % step)
+/** is this mark one of the full looks (SSH and docker workers are read only then) */
+export const fullMark = (now: number, step = MARK_MS, full = POLL_MS) => Math.floor(now / step) % (full / step) === 0
 const LOG_MS = 5_000
 const rows = atom({ plugin: 'dispatch-board', key: 'rows' } as const, [], { shape: 'rows-1' })
 const log = atom({ plugin: 'dispatch-board', key: 'log' } as const, [], { shape: 'log-2' })
@@ -61,7 +69,9 @@ export function shortModel(id?: string): string {
   }
   return name ? (nums.length ? `${name} ${nums.join('.')}` : name) : id
 }
-const FRAME_MS = 250
+// one redraw of the whole pane per frame: at 250 ms the dispatch window's Claude process took 12-18% of a core while a
+// worker was busy, 1-2% with all idle (measured). Once a second is enough.
+export const FRAME_MS = 1000
 // Claude Code's own spinner glyphs, there and back
 export const SPIN = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
 // Claude Code's mascot as its welcome screen draws it; busy frames move the legs (walking)
@@ -125,6 +135,12 @@ export function arrange<R extends { name: string }>(list: R[], groups: Group[] =
 
 const short = (name: string) => name.split('-')[0] ?? name
 // terminal cells a string takes: Hangul, CJK and full-width forms take two
+/** Which panes' hook state differs from the last look (worker.py peek gives {pane: [state, turn, done, ask]}). The first look changes nothing: the full poll has just read them. */
+export function changedPanes(before: Record<string, string>, peek: Record<string, unknown>): { sigs: Record<string, string>; changed: string[] } {
+  const sigs = Object.fromEntries(Object.entries(peek).map(([k, v]) => [k, JSON.stringify(v)]))
+  return { sigs, changed: Object.keys(before).length ? Object.keys(sigs).filter(k => sigs[k] !== before[k]) : [] }
+}
+
 export const cells = (s: string) => [...s].reduce((n, c) => n + (/[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe4f\uff00-\uff60\uffe0-\uffe6]/.test(c) ? 2 : 1), 0)
 
 // Now line, no model call: while working, what it was asked; once it answers, the reply's own "Summary:" lines.
@@ -297,6 +313,56 @@ export function openDecisions(list: Entry[]): string[] {
   }
   return open
 }
+// History shows each worker's last HISTORY_PER lines, plus what is still open however old: dispatch's pending decisions and jobs
+// without their closing line, and a "note: delegated: X — scope" without "note: delegation done: X" (the whole ledger in
+// "All history" would pass the pane's 20000-node limit once the ledger grows to a few times its size).
+export const HISTORY_PER = 10
+export function pinned(list: Entry[]): Set<Entry> {
+  const dec: Entry[] = [], job: Entry[] = [], del: Entry[] = []
+  const what = (en: Entry) => { const t = en.text.trim(), i = t.lastIndexOf(' · '); return i < 0 ? t : t.slice(0, i) }
+  const task = (en: Entry) => en.text.trim().replace(/^delegated:\s*/, '').split(' — ')[0]!.trim()
+  const close = (open: Entry[], hit: (en: Entry) => boolean) => { const i = open.findIndex(hit); if (i >= 0) open.splice(i, 1) }
+  for (const e of list) {
+    if (e.who !== 'dispatch') continue
+    const t = e.text.trim()
+    if (e.kind === 'pending') dec.push(e)
+    else if (e.kind === 'decided') close(dec, d => d.text.trim() === t.split(' → ')[0]!.trim())
+    else if (e.kind === 'job') job.push(e)
+    else if (e.kind === 'job done') close(job, j => what(j) === t)
+    else if (e.kind === 'note' && /^delegation done:/.test(t)) close(del, d => task(d) === t.replace(/^delegation done:\s*/, '').trim())
+    else if (e.kind === 'note' && /^delegated:/.test(t)) del.push(e)
+  }
+  return new Set([...dec, ...job, ...del])
+}
+/** picked in order, cut to the last n of each group (by), plus the pinned ones */
+export function recent(picked: Entry[], pin: Set<Entry>, by: (en: Entry) => string, n = HISTORY_PER): Entry[] {
+  const seen = new Map<string, number>(), keep = new Set<Entry>()
+  for (let i = picked.length - 1; i >= 0; i--) {
+    const en = picked[i]!, k = by(en), c = seen.get(k) ?? 0
+    if (c < n) { keep.add(en); seen.set(k, c + 1) }
+  }
+  return picked.filter(en => keep.has(en) || pin.has(en))
+}
+// What the user left to dispatch: "dispatch · note: delegated: <worker or group> · <what> — <scope>" stays open until
+// "note: delegation done: <the part before ' — ', letter for letter>". A worker's name puts it on that card, a group's (board.json
+// groups) on every card of the group; a line without a name shows on dispatch's card only. Ledger only, no model call.
+export type Delegation = { who: string; what: string; scope: string; workers: string[] }
+export function openDelegations(list: Entry[], workers: string[] = [], groups: Group[] = []): Delegation[] {
+  const open: { key: string; d: Delegation }[] = []
+  for (const e of list) {
+    const t = e.text.trim()
+    if (e.who !== 'dispatch' || e.kind !== 'note') continue
+    if (/^delegation done:/.test(t)) { const k = t.replace(/^delegation done:\s*/, '').trim(), i = open.findIndex(o => o.key === k); if (i >= 0) open.splice(i, 1) }
+    else if (/^delegated:/.test(t)) {
+      const [key = '', ...rest] = t.replace(/^delegated:\s*/, '').split(' — ')
+      const i = key.indexOf(' · '), name = i < 0 ? '' : key.slice(0, i).trim(), g = groups.find(x => x.name === name)
+      const who = g || workers.includes(name) ? name : ''
+      open.push({ key: key.trim(), d: { who, what: (who ? key.slice(i + 3) : key).trim(), scope: rest.join(' — ').trim(), workers: g ? g.workers : who ? [who] : [] } })
+    }
+  }
+  return open.map(o => o.d)
+}
+export const delegationLine = (open: Delegation[]) => `🔵 ${open.length} delegated · ${open.map(d => d.what).join('; ')}`
 export const decisionLine = (open: string[]) => `${open.length} pending · ${open.join('; ')}`
 // dispatch's own long jobs (scp etc., whose pid it cannot see): "dispatch · job: X · 15:40" stays open until
 // "dispatch · job done: X" (X = the part before " · <eta>"); several at once. Ledger only, no model call.
@@ -377,6 +443,7 @@ async function snapshot($: Store): Promise<void> {
     info: await read($, info),
     log: await read($, log),
     decisions: openDecisions(await read($, log)),
+    delegations: openDelegations(await read($, log), (board?.workers ?? []).map(w => w.name), board?.groups),
     jobs: openJobs(await read($, log)).map(j => jobLine(j)),
     workers: (board?.workers ?? []).map(({ name, role, host, docker, project }) => ({ name, role, host, docker, project })),
     groups: board?.groups ?? [],
@@ -410,15 +477,16 @@ export const register: Register = on => {
     const readBoard = async (): Promise<Board> =>
       (boardCache = JSON.parse(await $.fs.read(`${root}/dispatch/board.json`)) as Board)
 
-    const poll = async () => {
-      if (polling) return
+    // only: the workers to look at now (the fast look found them changed); the rest keep their row
+    const poll = async (only?: string[]): Promise<boolean> => {
+      if (polling) return false
       polling = true
       try {
         const board = await readBoard()
         const script = await $.fs.read(board.worker)
         const ledger = await read($, log)
         const fresh = await Promise.all(
-          board.workers.map(async (w, i): Promise<Row> => {
+          board.workers.map((w, i) => ({ w, i })).filter(x => !only || only.includes(x.w.name)).map(async ({ w, i }): Promise<Row> => {
             const remote = `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - status ${w.pane}`
             // n: the board number (board.json order, from 1); board-state.json carries it so dispatch's status table matches
             const base = { name: w.name, n: i + 1, role: w.role ?? '', checkedAt: Date.now() }
@@ -439,13 +507,31 @@ export const register: Register = on => {
             }
           }),
         )
-        await update($, rows, old => shareCodex(fresh, old))
+        await update($, rows, old => shareCodex(only ? old.map(r => fresh.find(f => f.name === r.name) ?? r) : fresh, old))
         await snapshot($)
-        void keepCodex($, board, script, fresh).catch(() => undefined)
+        if (!only) void keepCodex($, board, script, fresh).catch(() => undefined)
+        return true
       } catch (err) {
         $.ui.status(`dispatch-board: ${String(err).slice(0, 80)}`)
+        return false
       } finally {
         polling = false
+      }
+    }
+
+    let sigs: Record<string, string> = {}
+    const fastLook = async () => {
+      if (polling) return
+      try {
+        const board = boardCache ?? (await readBoard())
+        const local = board.workers.filter(w => w.host === 'local')
+        if (!local.length) return
+        const r = await $.process.run(['python3', '-', 'peek', local.map(w => w.pane).join(',')], { stdin: await $.fs.read(board.worker), timeoutMs: 5_000 })
+        const now = changedPanes(sigs, JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
+        const names = local.filter(w => now.changed.includes(w.pane)).map(w => w.name)
+        if (!names.length || (await poll(names))) sigs = now.sigs // a look that could not run is tried again next time
+      } catch {
+        // an older worker.py without peek, or tmux gone: the full look every 20 s still runs
       }
     }
 
@@ -491,15 +577,21 @@ export const register: Register = on => {
     void readLog()
     void readInfo()
     $.clock.every(INFO_MS, () => void readInfo())
-    $.clock.every(POLL_MS, () => void poll())
+    const onMark = async () => {
+      const now = await $.clock.now()
+      $.clock.after(untilMark(now) + 20, () => void onMark()) // +20: land just past the mark, so the next wait is a whole step
+      if (fullMark(now)) void poll()
+      else void fastLook()
+    }
+    $.clock.after(untilMark(await $.clock.now()) + 20, () => void onMark())
     $.clock.every(LOG_MS, () => void readLog())
     // animate only while someone works or waits on a question: an idle board does not redraw,
-    // but for motion's coffee, once in 2 s (40 ticks on: the steam turns, the header's spinner stays on its glyph)
+    // but for motion's coffee, once in 2 s (every second frame, 40 ticks on: the steam turns, the header's spinner stays on its glyph)
     let still = 0
     $.clock.every(FRAME_MS, async () => {
       const now = await read($, rows)
       if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu' || r.codex?.length)) await update($, tick, n => (n + 1) % 1000)
-      else if (iconOf(boardCache?.icon) === 'motion' && ++still % 8 === 0) await update($, tick, n => (n + 40) % 1000)
+      else if (iconOf(boardCache?.icon) === 'motion' && ++still % 2 === 0) await update($, tick, n => (n + 40) % 1000)
     })
 
     return next(e)
@@ -541,6 +633,7 @@ export const register: Register = on => {
     const ledger = await read($, log)
     const asks = n('menu') + openDecisions(ledger).length
     const runs = list.filter(r => r.running).length + openJobs(ledger).length
+    const dels = openDelegations(ledger).length
     return (
       <Box gap={1}>
         <Text wrap="truncate-end">
@@ -549,6 +642,7 @@ export const register: Register = on => {
           <Text color="error">  ? {asks}</Text>
           <Text color="success">  ✓ {n('idle')}</Text>
           {runs > 0 && <Text color="suggestion">  ▶ {runs}</Text>}
+          {dels > 0 && <Text color="suggestion">  🔵 {dels}</Text>}
         </Text>
         <Button key="reopen" hotkey="d" variant="primary" label="Open the dispatch pane" onPress={() => void reopen($)}>
           Open pane (d)
@@ -630,6 +724,8 @@ export const register: Register = on => {
     const icon = (st: string) => (st === 'busy' ? SPIN[t % SPIN.length] : st === 'menu' ? '?' : st === 'idle' ? '✓' : '×')
     const decisions = openDecisions(entries)
     const jobs = openJobs(entries)
+    const dels = openDelegations(entries, list.map(r => r.name), board?.groups)
+    const delsOf = (name: string) => (name === 'dispatch' ? dels : dels.filter(d => d.workers.includes(name)))
     const runs = list.filter(r => r.running).length + jobs.length
     // dispatch's open decisions count as questions waiting on the user
     const count = (st: Row['state']) => list.filter(r => r.state === st).length + (st === 'menu' ? decisions.length : 0)
@@ -657,9 +753,10 @@ export const register: Register = on => {
     const meState = self === 'waiting' || decisions.length ? 'menu' : self === 'busy' ? 'busy' : 'idle'
     const meLook = look[meState]
 
-    const history = open === '' ? [] : open === 'all' ? entries
+    const picked = open === '' ? [] : open === 'all' ? entries
       : open === 'dispatch' ? entries.filter(en => en.who === '' || en.from !== '')
       : entries.filter(en => en.who === open || en.from === open)
+    const history = recent(picked, pinned(entries), open === 'all' ? en => en.who : () => '')
     const cols = Math.max(20, (e.props.bodyColumns ?? 60) - 1) // one column spare: wide glyphs
     const art = iconOf(board?.icon)
     // mascot 9 (motion 10) + gap 1 + tree 3 + border 2 + padding 2: below this the text would be squeezed out
@@ -676,6 +773,7 @@ export const register: Register = on => {
                 Close
               </Button>
             </Box>
+            {who !== 'all' && delsOf(who).map(d => <Text color="suggestion" wrap="wrap">🔵 Delegated{d.who && who === 'dispatch' ? ` (${d.who})` : ''}: {d.what}{d.scope ? ` — ${d.scope}` : ''}</Text>)}
             {(() => {
               // a question screen: the whole question and its options from the state hook (the transcript has it only once answered)
               const r = list.find(x => x.name === who)
@@ -717,6 +815,9 @@ export const register: Register = on => {
             {/* a hard line so the reply above never reads as part of the ledger below */}
             <Text dimColor wrap="truncate-end">── Ledger {'─'.repeat(Math.max(4, cols - 16))}</Text>
             {history.length === 0 && <Text dimColor>No entries</Text>}
+            {history.length < picked.length && (
+              <Text dimColor wrap="truncate-end">last {HISTORY_PER}{open === 'all' ? ' per worker' : ''} + open ones · all {picked.length} in dispatch/log.md</Text>
+            )}
             {[...history].reverse().map(en => (
               <Text wrap="wrap">
                 <Text dimColor>{en.time.slice(6)} </Text>
@@ -738,6 +839,7 @@ export const register: Register = on => {
               <Text color="error">  ? {count('menu')}</Text>
               <Text color="success">  ✓ {count('idle')}</Text>
               {runs > 0 && <Text color="suggestion">  ▶ {runs}</Text>}
+              {dels.length > 0 && <Text color="suggestion">  🔵 {dels.length}</Text>}
             </Text>
             <Button key="web" label={webIsOn ? 'Stop web board' : 'Open web board'} hotkey="w" variant={webIsOn ? 'primary' : 'secondary'} onPress={toggleWeb}>
               {webIsOn ? 'Web ●' : 'Web ○'}
@@ -755,6 +857,7 @@ export const register: Register = on => {
               <Text color={meLook.color} bold>{icon(meState)} </Text>
               <Text bold>dispatch </Text>
               <Text inverse color={meLook.color}>{meLook.label}</Text>
+              {dels.length > 0 && <Text color="suggestion"> {delegationLine(dels)}</Text>}
             </Text>
           </Button>
         ) : (
@@ -767,6 +870,7 @@ export const register: Register = on => {
                   <Text wrap="truncate-end">
                     <Text bold>dispatch</Text>
                     {showRole && <Text dimColor>  this session</Text>}
+                    {dels.length > 0 && <Text color="suggestion">  {delegationLine(dels)}</Text>}
                   </Text>
                 </Box>
                 <Box flexShrink={0} height={1} alignSelf="flex-start">
@@ -816,12 +920,13 @@ export const register: Register = on => {
               <Box>
                 <Text dimColor>{isLast ? ' └─' : ' ├─'}</Text>
                 <Box flexDirection="column" flexShrink={1}>
-                <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={String(n)} onPress={() => toggle(r.name)}>
+                <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={n < 10 ? String(n) : undefined /* one character only: "10" is refused and the whole pane with it (2026-12-22) */} onPress={() => toggle(r.name)}>
                   <Text wrap="wrap">
                     <Text color={color} bold>
                       {icon(r.state)}{' '}
                     </Text>
                     <Text bold>{lead ? '★ ' : ''}{r.name} </Text>
+                    {delsOf(r.name).length > 0 && <Text color="suggestion">🔵 Delegated </Text>}
                     <Text inverse color={color}>{look[r.state].label}</Text>
                     <Text> {pending?.from ? `${short(pending.from)}→ ` : ''}{r.activity}</Text>
                     {r.shells ? <Text color="suggestion"> └ {r.shells}</Text> : null}
@@ -843,7 +948,7 @@ export const register: Register = on => {
               {/* the border is outside the card's button: a button cannot hold the Close buttons of the ended Codex boxes.
                   The button brings its own 1-cell padding */}
               <Box flexDirection="column" marginLeft={1} width={cols - 4} borderStyle="round" borderColor={open === r.name ? 'claude' : color}>
-              <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={String(n)} onPress={() => toggle(r.name)}>
+              <Button key={`card-${r.name}`} label={`${r.name} history`} hotkey={n < 10 ? String(n) : undefined /* one character only: "10" is refused and the whole pane with it (2026-12-22) */} onPress={() => toggle(r.name)}>
                 <Box width={cols - 8} gap={1}>
                   <Mascot state={r.state} color={r.state === 'menu' ? 'error' : r.state === 'busy' ? 'claude' : 'inactive'} />
                   <Box flexDirection="column" flexGrow={1} flexShrink={1} minWidth={0}>
@@ -852,6 +957,7 @@ export const register: Register = on => {
                         <Text wrap="truncate-end">
                           <Text dimColor>{n} </Text>
                           <Text bold>{lead ? '★ ' : ''}{r.name}</Text>
+                          {delsOf(r.name).length > 0 && <Text color="suggestion">  🔵 Delegated</Text>}
                           {showRole && <Text dimColor>  {r.role}</Text>}
                         </Text>
                       </Box>

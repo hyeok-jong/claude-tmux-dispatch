@@ -47,6 +47,11 @@ open(state, "w").write(json.dumps({"rows": [], "jobs": ["fetching checkpoints ·
 assert req("/api/state")[1]["jobs"] == ["fetching checkpoints · 15:40 · late?"]
 assert "data.jobs ?? []" in page and "running: jobs.length > 0" in page and "`${jobs.length} running · ${jobs.join('; ')}`" in page
 assert "cards.filter(c => c.running).length + jobs.length" in page
+# open delegations come the same way: blue on the worker's card, all of them on dispatch's, a count at the top
+dg = [{"who": "w2", "what": "pick the figures", "scope": "colors and order too", "workers": ["w2"]}]
+open(state, "w").write(json.dumps({"rows": [], "delegations": dg}))
+assert req("/api/state")[1]["delegations"] == dg
+assert "(data.delegations ?? []).filter(d => d.workers.includes(r.name))" in page and "dels: data.delegations ?? []" in page and "' delegated')" in page
 # a Need! card shows the whole question and its options from the state hook, through board-state.json
 qs = [{"header": "Format", "question": "Which format?", "options": [{"label": "Existing CSV", "description": "one row per run"}]}]
 open(state, "w").write(json.dumps({"rows": [{"name": "lab-train", "state": "menu", "questions": qs}]}))

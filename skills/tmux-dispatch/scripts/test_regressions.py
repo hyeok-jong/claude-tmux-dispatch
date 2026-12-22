@@ -21,8 +21,8 @@ def tm(*a):
     return subprocess.run(["tmux", *a], capture_output=True, text=True).stdout.strip()
 
 
-def open_pane(name, **env):
-    d = os.path.join(TMP, "proj-" + name)
+def open_pane(name, folder=None, **env):
+    d = os.path.join(TMP, "proj-" + (folder or name))
     os.makedirs(d, exist_ok=True)
     s = f"{TAG}-{name}"
     extra = [x for k, v in {"HOME": HOME, "FAKE_HOOK": HOOK, "FAKE_TAG": TAG, **env}.items() for x in ("-e", f"{k}={v}")]
@@ -552,6 +552,76 @@ def r_esc_mark():
     ev, k = news(k, {**busy, "state": "idle", "done": 25})
     assert ev == "end", (ev, k)                          # ...and the turn's real Stop (same number) still is
     assert news(k, {**busy, "state": "idle", "done": 25})[0] is None
+
+
+@case('a job told on every pid swap while the worker is busy', '6 job notices in 10 min', 'news(): busy and pid swaps quiet; one job event once idle with everything gone')
+def r_job_busy():
+    fr = {"json": json, "time": time}
+    src = open(W).read()
+    exec(src[src.index("def news("):src.index("def probe(")], fr)
+    news = fr["news"]
+    job = lambda pid: {"where": f"pid={pid}", "pid": pid, "what": "binB/ +7 more", "alive": True, "auto": True}
+    idle = {"state": "idle", "turn": 5, "done": 5, "ask": 1, "reply": "x", "job": job(1)}
+    _, k = news(None, idle)
+    ev, k = news(k, {**idle, "state": "busy", "turn": 6, "job": job(2)})
+    assert ev is None
+    ev, k = news(k, {**idle, "state": "idle", "done": 6, "job": job(3)})
+    assert ev == "end", ev                       # the turn's end is told (its job goes along)
+    for pid in (4, 5, 6):                        # busy again: auto jobs come and go, pids change -> quiet
+        ev, k = news(k, {**idle, "state": "busy", "turn": 7, "done": 6, "job": job(pid)})
+        assert ev is None, (pid, ev)
+    ev, k = news(k, {**idle, "state": "busy", "turn": 7, "done": 6, "job": {}})
+    assert ev is None, ev                        # ended while busy: rides on the end
+    ev, k = news(k, {**idle, "state": "idle", "done": 7, "job": job(8)})
+    assert ev == "end", ev
+    ev, k = news(k, {**idle, "state": "idle", "done": 7, "job": job(9)})
+    assert ev is None, ev                        # idle, first pid swapped but others still run -> quiet
+    ev, k = news(k, {**idle, "state": "idle", "done": 7, "job": {}})
+    assert ev == "job", ev                       # idle and all gone -> told once
+    for _ in range(2):
+        assert news(k, {**idle, "state": "idle", "done": 7, "job": {}})[0] is None
+
+
+@case('two panes in one folder read each other\'s conversation', 'one pane told the other\'s Esc end', 'two panes in one folder, both busy, Esc on one → the other stays busy, conversation ids differ')
+def r_same_folder():
+    a, b = open_pane("same1", folder="same"), open_pane("same2", folder="same"); settle()
+    ask(a, "SLEEP 12"); ask(b, "SLEEP 12")
+    until(b, lambda d: d["state"] == "busy")
+    tm("send-keys", "-t", b, "Escape")                    # b's record is now the folder's newest, ending in the interrupt marker
+    db = until(b, lambda d: d.get("interrupted"))
+    da = status(a)
+    assert db.get("interrupted") and db["state"] == "idle", db
+    assert da["state"] == "busy" and not da.get("interrupted"), da
+    assert da["sid"] != db["sid"], (da["sid"], db["sid"])
+
+
+@case('a question told up to 20 s late', 'the other panel saw it at once, watch every 20 s', 'watch every 30 s, fast look 1 s: a question after the first full look is told within 15 s, looks on the clock marks')
+def r_fast_look():
+    p = open_pane("fast"); settle()
+    env = dict(ENV, DISPATCH_WATCH_EVERY="30", DISPATCH_WATCH_FAST="1")
+    wt = subprocess.Popen([sys.executable, "-B", W, "watch", DISP, "--timeout", "40"], stdout=subprocess.PIPE, text=True, env=env)
+    try:
+        time.sleep(4)                      # the first full look is over: only the fast look can tell what comes now
+        t0 = time.time(); ask(p, "ASK 1")
+        got = json.JSONDecoder().raw_decode(wt.communicate(timeout=25)[0])[0]
+        assert got.get("event") == "menu" and time.time() - t0 < 15, (got, time.time() - t0)
+    finally:
+        wt.kill()
+    src = open(W).read()
+    fr = {"json": json, "os": os, "STATE_DIR": os.path.join(HOME, ".claude/dispatch-state"),
+          "tm": lambda *a: subprocess.run(["tmux", *a], capture_output=True, text=True, check=True).stdout}
+    exec(src[src.index("def peek("):src.index("def watching(")], fr)
+    got = fr["peek"]([p, "nope:0.0"])
+    assert got[p][0] == "menu" and got["nope:0.0"] is None, got
+    # the looks fall on the clock's marks: a watch with a 2 s step sleeps to an even second, whenever it was started
+    slept = []
+    fr2 = {"time": type("T", (), {"time": staticmethod(lambda: 1000.7), "sleep": staticmethod(lambda x: (slept.append(x), (_ for _ in ()).throw(KeyboardInterrupt))[0])})}
+    step = 2
+    try:
+        exec("time.sleep(step - time.time() % step + 0.02)", dict(fr2, step=step))
+    except KeyboardInterrupt:
+        pass
+    assert abs(slept[0] - 1.32) < 1e-6 and "time.sleep(fast - time.time() % fast + 0.02)" in src, slept
 
 
 @case('a missing tmux pane died with ValueError', '', 'status · ask on a missing pane → no such pane error')

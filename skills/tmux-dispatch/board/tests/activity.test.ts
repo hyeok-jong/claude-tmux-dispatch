@@ -291,3 +291,161 @@ test('one Codex account shows one number on every card, used and left in the box
   expect(codexLeftText([{ name: '5h', pct: 100 }, { name: 'Week', pct: 9 }])).toBe('5h 100% used · 0% left')
   expect(codexLeftText([])).toBe('')
 })
+
+import { pinned, recent, HISTORY_PER } from '../hooks/register'
+test('history keeps the last 10 per worker, and open pending, job and delegation lines however old', () => {
+  const md = [
+    '- 2026-12-01 01:00 · dispatch · pending: release date',
+    '- 2026-12-01 01:01 · dispatch · job: scp results · 03:00',
+    '- 2026-12-01 01:02 · dispatch · note: delegated: review fixes — all bundles',
+    '- 2026-12-01 01:03 · dispatch · note: delegated: meeting slides — all wording',
+    '- 2026-12-01 01:04 · dispatch · pending: to be closed',
+    ...Array.from({ length: 30 }, (_, i) => `- 2026-12-02 0${i % 10}:${String(i).padStart(2, '0')} · api · done: answer ${i}`),
+    ...Array.from({ length: 30 }, (_, i) => `- 2026-12-03 0${i % 10}:${String(i).padStart(2, '0')} · dispatch · note: memo ${i}`),
+    '- 2026-12-04 01:00 · dispatch · decided: to be closed → picked',
+    '- 2026-12-04 01:01 · dispatch · note: delegation done: meeting slides',
+  ].join('\n')
+  const list = parseLog(md, ['api', 'dispatch'])
+  const pin = pinned(list)
+  expect([...pin].map(e => e.text)).toEqual(['release date', 'scp results · 03:00', 'delegated: review fixes — all bundles'])
+  const all = recent(list, pin, en => en.who)
+  expect(all.filter(e => e.who === 'api').map(e => e.text)).toEqual(Array.from({ length: HISTORY_PER }, (_, i) => `answer ${20 + i}`))
+  expect(all.filter(e => e.who === 'dispatch').length).toBe(HISTORY_PER + pin.size)
+  expect(all.slice(0, 3).map(e => e.text)).toEqual([...pin].map(e => e.text))   // old open ones first, in order
+  const card = recent(list.filter(e => e.who === 'api'), pin, () => '')
+  expect(card.length).toBe(HISTORY_PER)
+})
+
+import { mock } from 'claude-code/testing'
+test('All history stays within the pane limit with a ledger 5x the usual size (5,600 lines)', async ($, on) => {
+  mock.store(on)
+  const clock = mock.clock(on)
+  const names = ['w1', 'w2', 'w3', 'w4', 'w5', 'w6']
+  const board = { worker: '/w.py', workers: names.map(n => ({ name: n, host: 'local', pane: `${n}:0.0` })) }
+  const kinds = ['asked: please do this job '.repeat(4), 'done: one line of summary '.repeat(5), 'note: memo '.repeat(6)]
+  const log = Array.from({ length: 5600 }, (_, i) =>
+    `- 2026-12-22 ${String(10 + (i % 12)).padStart(2, '0')}:${String(i % 60).padStart(2, '0')} · ${i % 7 === 6 ? 'dispatch' : names[i % 6]} · ${kinds[i % 3]}${i}`).join('\n')
+  const status = JSON.stringify({ state: 'idle', screen: ['❯'], reply: 'Summary:\nDone', job: {} })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: status, stderr: '' } }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path.endsWith('/dispatch/board.json') }) as never)
+  on('fs.read', ($, e) => (e.path.endsWith('/log.md') ? { value: log } : e.path.endsWith('board.json') ? { value: JSON.stringify(board) }
+    : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never)
+  on('fs.write', () => ({ value: undefined }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }) as never)
+  await $.session.start({ cwd: '/m', surface: null } as never)
+  await clock.advance(21_000)
+  const ui = await $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'Pane', requestId: 'dispatch-board',
+    props: { bodyColumns: 100, maxRows: 60, scroll: { offset: 0, bodyRows: 60 }, view: {} } } as never)
+  await ui.press({ key: 'all' })
+  expect(await ui.find({ key: 'close' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /all 5600 in dispatch\/log\.md/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('more than 9 workers: the pane still draws, cards from the 10th have no hotkey ("10" is refused, the whole pane went blank)', async ($, on) => {
+  mock.store(on)
+  const clock = mock.clock(on)
+  const names = Array.from({ length: 12 }, (_, i) => `w${i + 1}`)
+  const board = { worker: '/w.py', workers: names.map(n => ({ name: n, host: 'local', pane: `${n}:0.0` })) }
+  const status = JSON.stringify({ state: 'idle', screen: ['❯'], reply: 'Summary:\nDone', job: {} })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: status, stderr: '' } }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path.endsWith('/dispatch/board.json') }) as never)
+  on('fs.read', ($, e) => (e.path.endsWith('/log.md') ? { value: '' } : e.path.endsWith('board.json') ? { value: JSON.stringify(board) }
+    : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never)
+  on('fs.write', () => ({ value: undefined }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }) as never)
+  await $.session.start({ cwd: '/m', surface: null } as never)
+  await clock.advance(21_000)
+  for (const density of [0, 1]) {
+    const ui = await $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'Pane', requestId: 'dispatch-board',
+      props: { bodyColumns: 100, maxRows: 200, scroll: { offset: 0, bodyRows: 200 }, view: {} } } as never)
+    expect(await ui.find({ key: 'card-w9' })).toBeDefined()
+    expect(await ui.find({ key: 'card-w12' })).toBeDefined()
+    await ui.press({ key: 'card-w12' })
+    expect(await ui.find({ key: 'close' })).toBeDefined()
+    await ui.press({ key: 'close' })
+    if (density === 0) await ui.press({ key: 'smaller' }).catch(() => undefined)
+    await ui.unmount()
+  }
+})
+
+import { changedPanes } from '../hooks/register'
+test('the fast look takes a full status only of panes whose hook state changed (questions showed up to 20 s late)', () => {
+  const first = changedPanes({}, { 'a:0.0': ['idle', 3, 3, 1], 'b:0.0': ['busy', 5, 4, 0] })
+  expect(first.changed).toEqual([])                                  // the full poll has just read them
+  const same = changedPanes(first.sigs, { 'a:0.0': ['idle', 3, 3, 1], 'b:0.0': ['busy', 5, 4, 0] })
+  expect(same.changed).toEqual([])                                   // busy and still on the same turn: nothing to run
+  const asked = changedPanes(first.sigs, { 'a:0.0': ['idle', 3, 3, 1], 'b:0.0': ['menu', 5, 4, 1] })
+  expect(asked.changed).toEqual(['b:0.0'])
+  expect(changedPanes(first.sigs, { 'a:0.0': null, 'b:0.0': ['busy', 5, 4, 0], 'c:0.0': ['idle', 1, 1, 0] }).changed).toEqual(['a:0.0', 'c:0.0'])
+})
+
+import { untilMark, fullMark, openDelegations, delegationLine } from '../hooks/register'
+test('looks fall on the machine clock\'s 10 s marks; every other mark is a full look', () => {
+  const at = (s: string) => Date.parse(`2026-12-22T14:${s}Z`)
+  expect(untilMark(at('00:03.250'))).toBe(6750)        // from :03.25 to :10, whenever the pane was opened
+  expect(untilMark(at('00:10.020'))).toBe(9980)
+  expect(fullMark(at('00:00.020'))).toBe(true)         // :00 :20 :40 read every worker (SSH and docker too)
+  expect(fullMark(at('00:10.020'))).toBe(false)        // :10 :30 :50 only this machine's panes, read at once
+  expect(fullMark(at('00:20.020'))).toBe(true)
+})
+
+test('an open delegation shows on its worker\'s card, a group\'s on every card of the group, a nameless one on dispatch only', () => {
+  const groups = [{ name: 'group a', lead: 'w1', workers: ['w1', 'w2'] }]
+  const names = ['w1', 'w2', 'w3', 'w4']
+  const led = (text: string) => ({ time: '', who: 'dispatch', kind: 'note', text, from: '' })
+  const list = [
+    led('delegated: w3 · pick the first fixes — dispatch picks the low ones'),
+    led('delegated: group a · set up M1 — figure numbers and wording too'),
+    led('delegated: a job without a name — scope'),
+    led('delegated: w4 · finished job — scope'),
+    led('delegation done: w4 · finished job'),
+  ]
+  const open = openDelegations(list as never, names, groups)
+  expect(open.map(d => [d.who, d.what, d.workers])).toEqual([
+    ['w3', 'pick the first fixes', ['w3']],
+    ['group a', 'set up M1', ['w1', 'w2']],
+    ['', 'a job without a name', []],
+  ])
+  expect(open[0]!.scope).toBe('dispatch picks the low ones')
+  expect(delegationLine(open)).toBe('🔵 3 delegated · pick the first fixes; set up M1; a job without a name')
+  expect(openDelegations([led('delegated: w3 · A — b'), led('delegation done: A')] as never, names, groups).length).toBe(1) // the closing line names the whole part before " — "
+})
+
+test('the pane draws 🔵 Delegated on the worker\'s card and the count on dispatch\'s', async ($, on) => {
+  mock.store(on)
+  const clock = mock.clock(on)
+  const board = { worker: '/w.py', workers: ['w1', 'w2'].map(n => ({ name: n, host: 'local', pane: `${n}:0.0` })) }
+  const log = '- 2026-12-22 23:00 · dispatch · note: delegated: w2 · pick the figures — colors and order too'
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ state: 'idle', screen: ['❯'], reply: 'Summary:\nDone', job: {} }), stderr: '' } }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path.endsWith('/dispatch/board.json') }) as never)
+  on('fs.read', ($, e) => (e.path.endsWith('/log.md') ? { value: log } : e.path.endsWith('board.json') ? { value: JSON.stringify(board) }
+    : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never)
+  on('fs.write', () => ({ value: undefined }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }) as never)
+  await $.session.start({ cwd: '/m', surface: null } as never)
+  await clock.advance(21_000)
+  const ui = await $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'Pane', requestId: 'dispatch-board',
+    props: { bodyColumns: 100, maxRows: 100, scroll: { offset: 0, bodyRows: 100 }, view: {} } } as never)
+  expect(await ui.find({ type: 'Text', text: /🔵 1 delegated · pick the figures/ })).toBeDefined()
+  await ui.press({ key: 'card-w2' })
+  expect(await ui.find({ type: 'Text', text: /colors and order too/ })).toBeDefined()
+  await ui.unmount()
+})
+
+import { FRAME_MS } from '../hooks/register'
+test('the pane redraws for motion once a second, not four times (12-18% of a core at 250 ms)', () => {
+  expect(FRAME_MS).toBe(1000)
+})
