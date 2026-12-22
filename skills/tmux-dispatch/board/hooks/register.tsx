@@ -28,6 +28,8 @@ const INFO_MS = 300_000
 // true while the pane is closed (or could not be placed): the band above the prompt offers to open it again
 const closed = atom({ plugin: 'dispatch-board', key: 'closed' } as const, false)
 // ended Codex runs whose box the user closed: kept in dispatch/codex/closed.json, so a restart does not bring them back
+// what the user left to dispatch for good: the project CLAUDE.md's "- Standing delegation: …" lines (standingDelegations)
+const standing = atom({ plugin: 'dispatch-board', key: 'standing' } as const, [])
 const codexClosed = atom({ plugin: 'dispatch-board', key: 'codexClosed' } as const, [])
 type Usage = NonNullable<Row['usage']>
 /** When a limit resets, local time: " (18:50)" within 12 hours, " (Fri 17:00)" within a week, " (1/20)" later; '' without one. */
@@ -216,6 +218,33 @@ export function codexLogLine(c: CodexDone): string {
 export const codexNotes = (list: Entry[], who: string) => list.filter(e => e.who === who && e.kind === 'note' && /^Codex/.test(e.text)).slice(-5).reverse()
 /** "Codex 30d 2% (1/20)" beside Claude's limits; the same 70/90 levels */
 export const codexUsageText = (u: Row['codexUsage'] = [], now = Date.now()) => (u.length ? `Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset, now)}`).join(' · ')}` : '')
+/** A card's info as rows of pieces with a faint │ between them: ⌂ machine; Claude model │ account │ version, its limits on the
+ * next line; Codex version │ limits when known. No background and no padding to other cards: those made the pieces run
+ * together and wrap. compact: one ⌂ row. */
+export type Chip = { text: string; color?: string }
+export function chipRows(at: { host: string; docker?: string; project?: string }, i: Info = {}, u?: Usage, cu?: Row['codexUsage'], compact = false, now = Date.now()): { label: string; chips: Chip[] }[] {
+  const keep = (l: Chip[]) => l.filter(c => c.text)
+  const machine = keep([{ text: at.host }, { text: at.docker ? `docker ${at.docker}` : '' }, { text: at.project ?? '' }])
+  const model = { text: shortModel(i.model) || '…' }, used = { text: usageText(u, now), color: usageColor(u) }
+  if (compact) return [{ label: '⌂', chips: keep([...machine, model, used]) }]
+  const rows = [{ label: '⌂', chips: machine }, { label: 'Claude', chips: keep([model, { text: [i.email, i.plan].filter(Boolean).join(' · ') }, { text: i.cc ? `v${i.cc}` : '' }]) }]
+  if (used.text) rows.push({ label: '', chips: [used] })
+  const cx = codexUsageText(cu, now).replace(/^Codex /, '')
+  if (i.codex || cx) rows.push({ label: 'Codex', chips: keep([{ text: i.codex ? `v${i.codex}` : '' }, { text: cx, color: codexUsageColor(cu) }]) })
+  return rows
+}
+/** A row's pieces in lines at `width` cells: the label takes 7, " │ " 3; a piece never splits, it starts the next line. */
+export function chipLines(chips: Chip[], width: number): Chip[][] {
+  const lines: Chip[][] = [[]]
+  let x = 0
+  for (const c of chips) {
+    const n = cells(c.text)
+    if (x && x + 3 + n > width - 7) { lines.push([]); x = 0 }
+    x += (x ? 3 : 0) + n
+    lines[lines.length - 1]!.push(c)
+  }
+  return lines
+}
 /** Each machine only knows the limits its own last Codex run saw: rows with the same window and reset time are taken for one
  * account and all get its newest reading (no time on one of them: the highest, use only grows until the reset). `old`: the rows
  * before, so a machine that drops out does not take the number back. No login file is read.
@@ -362,6 +391,17 @@ export function openDelegations(list: Entry[], workers: string[] = [], groups: G
   }
   return open.map(o => o.d)
 }
+/** The standing ones: lines "- Standing delegation: <what>: <scope>" (or " — <scope>") of the project's CLAUDE.md. They show on
+ * dispatch's card and in the counts, never on a worker's card; a standing delegation written without that mark does not show,
+ * so the skill tells dispatch to mark it. */
+export function standingDelegations(md: string): Delegation[] {
+  return md.split('\n').flatMap(line => {
+    const m = /^\s*[-*]\s*\**standing delegation\**\s*[:：]\s*(.+)$/i.exec(line)
+    if (!m) return []
+    const t = m[1]!.trim(), i = [t.indexOf(': '), t.indexOf(' — ')].filter(x => x > 0).sort((a, b) => a - b)[0] ?? -1
+    return [{ who: 'standing', what: (i < 0 ? t : t.slice(0, i)).trim(), scope: i < 0 ? '' : t.slice(i).replace(/^(: | — )/, '').trim(), workers: [] }]
+  })
+}
 export const delegationLine = (open: Delegation[]) => `🔵 ${open.length} delegated · ${open.map(d => d.what).join('; ')}`
 export const decisionLine = (open: string[]) => `${open.length} pending · ${open.join('; ')}`
 // dispatch's own long jobs (scp etc., whose pid it cannot see): "dispatch · job: X · 15:40" stays open until
@@ -443,7 +483,7 @@ async function snapshot($: Store): Promise<void> {
     info: await read($, info),
     log: await read($, log),
     decisions: openDecisions(await read($, log)),
-    delegations: openDelegations(await read($, log), (board?.workers ?? []).map(w => w.name), board?.groups),
+    delegations: [...(await read($, standing)), ...openDelegations(await read($, log), (board?.workers ?? []).map(w => w.name), board?.groups)],
     jobs: openJobs(await read($, log)).map(j => jobLine(j)),
     workers: (board?.workers ?? []).map(({ name, role, host, docker, project }) => ({ name, role, host, docker, project })),
     groups: board?.groups ?? [],
@@ -535,7 +575,16 @@ export const register: Register = on => {
       }
     }
 
+    const readStanding = async () => {
+      // the project's CLAUDE.md sits beside dispatch/, or one up when the ledger is under docs/
+      const md = await $.fs.read(`${root}/CLAUDE.md`).catch(() => $.fs.read(`${root}/../CLAUDE.md`)).catch(() => '')
+      const now = standingDelegations(md)
+      if (JSON.stringify(now) === JSON.stringify(await read($, standing))) return
+      await update($, standing, () => now)
+      await snapshot($)
+    }
     const readLog = async () => {
+      void readStanding().catch(() => undefined)
       try {
         const board = await readBoard()
         const md = await $.fs.read(`${root}/dispatch/log.md`)
@@ -566,7 +615,7 @@ export const register: Register = on => {
           ...(board.dispatch ? [ask(['python3', '-', board.dispatch.pane]).catch(() => ({}) as Info).then(i => ['dispatch', i] as const)] : []),
         ])
         // a fresh /clear has no model yet: keep the one seen before
-        await update($, info, old => Object.fromEntries(got.map(([k, i]) => [k, { ...i, model: i.model ?? old[k]?.model }])))
+        await update($, info, old => Object.fromEntries(got.map(([k, i]) => [k, { ...i, model: i.model ?? old[k]?.model, cc: i.cc ?? old[k]?.cc }])))
         await snapshot($)
       } catch {
         // keep what is there
@@ -633,7 +682,7 @@ export const register: Register = on => {
     const ledger = await read($, log)
     const asks = n('menu') + openDecisions(ledger).length
     const runs = list.filter(r => r.running).length + openJobs(ledger).length
-    const dels = openDelegations(ledger).length
+    const dels = (await read($, standing)).length + openDelegations(ledger).length
     return (
       <Box gap={1}>
         <Text wrap="truncate-end">
@@ -663,29 +712,23 @@ export const register: Register = on => {
     const self = await read($, me)
     const infos = await read($, info)
     const board = await readBoardFor($)
-    const where = (name: string) => {
-      const w = board?.workers.find(x => x.name === name)
-      const i = infos[name] ?? {}
-      return w ? [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', i.project ?? ''].filter(Boolean).join(' › ')
-        : ['this machine', i.project ?? ''].filter(Boolean).join(' › ')
+    const chipsOf = (name: string) => {
+      const w = board?.workers.find(x => x.name === name), i = infos[name] ?? {}, r = raw.find(x => x.name === name)
+      const at = w ? { host: w.host === 'local' ? 'this machine' : w.host, docker: w.docker, project: i.project } : { host: 'this machine', project: i.project }
+      return chipRows(at, i, r?.usage, r?.codexUsage, density < 2)
     }
-    const who = (name: string) => {
-      const i = infos[name] ?? {}
-      return [shortModel(i.model), i.email, i.plan].filter(Boolean).join(' · ') || 'account…'
-    }
-    const Used = ({ name }: { name: string }) => {
-      const u = raw.find(x => x.name === name)?.usage
-      const s = usageText(u)
-      const cu = raw.find(x => x.name === name)?.codexUsage, cs = codexUsageText(cu)
-      return s || cs ? <Text>{s ? <Text color={usageColor(u)}> · {s}</Text> : null}{cs ? <Text color={codexUsageColor(cu)}> · {cs}</Text> : null}</Text> : null
-    }
-    const Meta = ({ name }: { name: string }) => density >= 2 ? (
+    const LABEL: Record<string, string> = { Claude: 'claude', Codex: CODEX_COLOR }
+    // width: the card's text cells, so the lines here are the ones the card's height counts (metaRows)
+    const metaLines = (name: string, width: number) => chipsOf(name).flatMap(({ label, chips }) => chipLines(chips, width).map((line, k) => ({ label: k ? '' : label, line })))
+    const Meta = ({ name, width }: { name: string; width: number }) => (
       <Box flexDirection="column">
-        <Text dimColor wrap="truncate-end">⌂ {where(name)}</Text>
-        <Text wrap="wrap"><Text dimColor>◇ {who(name)}</Text><Used name={name} /></Text>
+        {metaLines(name, width).map(({ label, line }) => (
+          <Text wrap="wrap">
+            <Text color={LABEL[label]} dimColor={!LABEL[label]}>{label.padEnd(7)}</Text>
+            {line.map((c, j) => <Text>{j ? <Text dimColor> │ </Text> : null}<Text color={c.color}>{c.text}</Text></Text>)}
+          </Text>
+        ))}
       </Box>
-    ) : (
-      <Text wrap="wrap"><Text dimColor>⌂ {where(name)} · {shortModel(infos[name]?.model) || '…'}</Text><Used name={name} /></Text>
     )
     const toggle = (what: string) => update($, view, v => ({ ...v, open: v.open === what ? '' : what }))
     const webIsOn = await read($, webOn)
@@ -724,7 +767,7 @@ export const register: Register = on => {
     const icon = (st: string) => (st === 'busy' ? SPIN[t % SPIN.length] : st === 'menu' ? '?' : st === 'idle' ? '✓' : '×')
     const decisions = openDecisions(entries)
     const jobs = openJobs(entries)
-    const dels = openDelegations(entries, list.map(r => r.name), board?.groups)
+    const dels = [...(await read($, standing)), ...openDelegations(entries, list.map(r => r.name), board?.groups)]
     const delsOf = (name: string) => (name === 'dispatch' ? dels : dels.filter(d => d.workers.includes(name)))
     const runs = list.filter(r => r.running).length + jobs.length
     // dispatch's open decisions count as questions waiting on the user
@@ -877,7 +920,7 @@ export const register: Register = on => {
                   <Text inverse color={meLook.color}>{meLook.label}</Text>
                 </Box>
               </Box>
-              <Meta name="dispatch" />
+              <Meta name="dispatch" width={cols - 6 - artCols} />
               <Text wrap="truncate-end">
                 <Text color={jobs.length ? labelColor('Running') : meLook.color}>{jobs.length ? 'Running' : 'Now'}   </Text>
                 <Text>{dispatchNow(self, decisions, jobs)}</Text>
@@ -899,9 +942,7 @@ export const register: Register = on => {
           const nowText = `${nowLabel(r.state, r.running)}   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
           const textCols = Math.max(10, cols - 8 - artCols), rowsOf = (s: string) => Math.max(1, Math.ceil(cells(s) / textCols))
           const nowRows = rowsOf(nowText)
-          // the limits with their reset times can run past the account line: it wraps, not cut
-          const used = [usageText(r.usage), codexUsageText(r.codexUsage)].filter(Boolean).map(s => ` · ${s}`).join('')
-          const metaRows = density >= 2 ? 1 + rowsOf(`◇ ${who(r.name)}${used}`) : rowsOf(`⌂ ${where(r.name)} · ${shortModel(infos[r.name]?.model) || '…'}${used}`)
+          const metaRows = metaLines(r.name, textCols).length
           // on the box's name line, so no box gets taller
           const left = r.codexUsage?.length ? <Text color={codexUsageColor(r.codexUsage)}>  {codexLeftText(r.codexUsage)}</Text> : null
           // inside the box: margin 2, border 2, padding 2, face 5, gap 1
@@ -965,7 +1006,7 @@ export const register: Register = on => {
                         <Text inverse color={color}>{look[r.state].label}</Text>
                       </Box>
                     </Box>
-                    <Meta name={r.name} />
+                    <Meta name={r.name} width={textCols} />
                     <Text wrap="wrap">
                       <Text color={labelColor(nowLabel(r.state, r.running))}>{nowLabel(r.state, r.running)}   </Text>
                       {pending?.from ? <Arrow en={pending} /> : <Text />}

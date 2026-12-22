@@ -1,21 +1,30 @@
 # Run on a worker machine: python3 - <tmux pane> < info.py
-# Prints {"host","cwd","project","email","plan","model"} for the Claude session in that pane.
+# Prints {"host","cwd","project","email","plan","model","cc","codex"} for the Claude session in that pane.
+# cc: the running Claude Code's version, from the same transcript lines ("version"); codex: what state_hook.py read once at start.
 # Email: `claude auth status` (live). Plan tier: only the oauthAccount fields of ~/.claude.json (never a token).
 # Model: the last "model" in the pane's newest transcript ("<synthetic>" skipped).
 import glob, json, os, re, shutil, socket, subprocess, sys
 pane = sys.argv[1]
 out = {"host": socket.gethostname()}
 try:
-    cwd = subprocess.run(["tmux", "display", "-p", "-t", pane, "#{pane_current_path}"], capture_output=True, text=True).stdout.strip()
+    cwd, _, pid = subprocess.run(["tmux", "display", "-p", "-t", pane, "#{pane_current_path}\t#{pane_id}"], capture_output=True, text=True).stdout.strip().partition("\t")
+    try:
+        out["codex"] = json.load(open(os.path.expanduser("~/.claude/dispatch-state/%s.json" % pid.lstrip("%")))).get("codex_version")
+    except (OSError, ValueError):
+        pass
     out["cwd"], out["project"] = cwd, os.path.basename(cwd)
     proj = os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", cwd))
     files = sorted(glob.glob(proj + "/*.jsonl"), key=os.path.getmtime)
     if files:
         with open(files[-1], "rb") as fh:
             fh.seek(max(0, os.path.getsize(files[-1]) - 200_000))
-            found = re.findall(rb'"model": *"([^"<]*)"', fh.read())
+            tail = fh.read()
+            found = re.findall(rb'"model": *"([^"<]*)"', tail)
+            cc = re.findall(rb'"version": *"(\d+\.\d+\.\d+)"', tail)
         if found:
             out["model"] = found[-1].decode()
+        if cc:
+            out["cc"] = cc[-1].decode()
 except Exception as e:
     out["error"] = str(e)[:100]
 try:

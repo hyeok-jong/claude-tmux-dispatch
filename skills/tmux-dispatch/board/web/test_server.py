@@ -65,7 +65,9 @@ assert "...(codex ?? []).map(c => codexBox(c, codexUsage))" in page and "codexUs
 cx = page[page.index("const CODEX_TYPE"):page.index("// a question screen")]
 assert "`Running · ${" in cx and " min`" in cx
 assert "< 30 * 60000 && !closed.includes(c.id)" in cx and "codexShown(codexLog, data.codexClosed).map(c => codexDoneBox(c, codexUsage))" in page and "closeCodex" not in page   # view only
-assert "`Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')}`" in page and "${resetText(u.five_reset)}" in page and "${resetText(u.week_reset)}" in page and "top >= 90 ? ' danger' : top >= 70 ? ' warn'" in page
+assert "(cu ?? []).map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`)" in page and "${resetText(u.five_reset)}" in page and "${resetText(u.week_reset)}" in page and "top >= 90 ? 'used danger' : top >= 70 ? 'used warn'" in page
+# the info rows: pieces split by a faint bar, versions included, no backgrounds or padding to other cards
+assert "'\\u00a0│ '" in page and "title: 'Claude Code version'" in page and "title: 'Codex version'" in page and "chipW" not in page and "background: var(--sunk); white-space" not in page
 assert cx.count("codexLeftEl(u)") == 2 and "% used · ${Math.max(0, 100 - x.pct)}% left${resetText(x.reset)}`" in page   # used and left in every box
 # ended Codex runs: one line each in the state, the result only on request, by a plain id
 os.makedirs(os.path.join(folder, "dispatch", "codex"))

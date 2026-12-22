@@ -53,7 +53,7 @@ except Exception:
     prev = {}
 # numbers, not text, say what is new: turn +1 per request, done = the turn that ended, ask +1 per question.
 # watch tells master once per number; by/id say who asked that turn.
-keep = {k: prev[k] for k in ("turn", "done", "ask", "by", "id", "open", "step") if k in prev}
+keep = {k: prev[k] for k in ("turn", "done", "ask", "by", "id", "open", "step", "codex_version") if k in prev}
 s = {"turn": 0, "done": 0, "ask": 0, **keep, "at": time.time(), "sid": e.get("session_id"), "event": ev}
 if ev == "PreToolUse" and tool == "AskUserQuestion":
     s.update(state="menu", questions=(e.get("tool_input") or {}).get("questions"), ask=s["ask"] + 1)
@@ -84,7 +84,22 @@ elif ev == "Stop":
     s.update(state="idle", done=s["turn"], open=False)
 elif ev == "SessionStart":
     s.update(state="idle", open=False)
+    # Codex's version for the panel, read once per start and not on every look 
+    import shutil, subprocess
+    try:
+        exe = shutil.which("codex") or os.path.expanduser("~/.local/bin/codex")
+        out = subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=5).stdout.split()
+        s["codex_version"] = out[-1] if out else None
+    except (OSError, subprocess.SubprocessError):
+        s["codex_version"] = None  # no Codex on this machine
 elif ev in ("PreToolUse", "PostToolUse"):
+    # a question that is up ends only with its own PostToolUse: a background subagent's tools (agent_id) and the end of a
+    # tool called beside it (the Agent that launched one) wrote busy over it and choose was refused .
+    # A permission prompt may be a subagent's own, so there only subagent tool starts are passed over.
+    # shortcut: a tool ending while a permission prompt is up still writes busy (the notice does not say whose it is), and a
+    # question another hook blocked stays "menu" until the turn ends; upgrade if either is seen
+    if prev.get("state") == "menu" and (tool != "AskUserQuestion" if prev.get("questions") else e.get("agent_id") and ev == "PreToolUse"):
+        sys.exit(0)
     s.update(state="busy", step=tool or "")
 else:
     sys.exit(0)

@@ -1,6 +1,7 @@
 """A stand-in Claude Code for test_regressions.py: runs in a tmux pane, fires the real state_hook.py at the same moments
 Claude Code does, writes a transcript like Claude Code's, and draws an input box between ─── rules.
-The last line of each request is a command: SLEEP n · ASK k · PERM · BG n (wakes itself with a task notice after n s) ·
+The last line of each request is a command: SLEEP n · ASK k · ASKSUB k (a subagent's tools run while the question is up) ·
+ASKM k (the first question is multi-select: digits toggle, Right moves on) · PERM · BG n (wakes itself with a task notice after n s) ·
 WAKESTOP n (wakes with a Stop only) · JOB n (a detached process with the session id) · TMUXJOB n (in a new tmux session,
 reported by a Still running line) · SHELL n (a background shell under Claude) · HOOKHELPER (a hook helper left at Stop) ·
 INNER (a claude -p inside fires a Stop) · QUOTE n (interrupt words quoted mid-turn, then n s more work) · COMPACT (a compaction summary) · /exit. Esc stops a turn without a Stop hook.
@@ -91,6 +92,24 @@ def answer(n):
     return got
 
 
+def answers(qs):
+    """As answer(), for a form with multi-select questions: there a digit toggles and Right (not a digit) moves on."""
+    got = []
+    for q in qs:
+        on = set()
+        while True:
+            c = getc() or ""
+            on ^= set(x for x in c.split("\x1b")[0] if x.isdigit())
+            if "\x1b[C" in c or (on and not q.get("multiSelect")):
+                break
+            if "\x1b" in c:
+                return None
+        got.append("+".join(sorted(on)) or "0")
+    while "\r" not in (c := getc() or "") and "\n" not in c:
+        pass
+    return ",".join(got)
+
+
 def turn(prompt):
     hook("UserPromptSubmit", prompt=prompt)
     log(type="user", message={"role": "user", "content": prompt})
@@ -101,12 +120,18 @@ def turn(prompt):
         sys.exit(0)
     if cmd == "SLEEP" and not work(n):
         return interrupted()
-    if cmd == "ASK":
+    if cmd in ("ASK", "ASKSUB", "ASKM"):
         qs = [{"question": f"q{i}?", "header": f"h{i}", "options": [{"label": "A"}, {"label": "B"}]} for i in range(n or 1)]
+        qs[0]["multiSelect"] = cmd == "ASKM"
+        sub = lambda: cmd == "ASKSUB" and [hook(ev, tool_name="Bash", agent_id="a1") for ev in ("PreToolUse", "PostToolUse")]
         hook("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": qs})
+        sub()  # a background subagent's tools: before the question's notice and after it
+        if cmd == "ASKSUB":
+            hook("PostToolUse", tool_name="Agent")  # the call that launched it, made beside the question, ends after the question is up
         hook("Notification", notification_type="permission_prompt", message="Claude needs your input")
+        sub()
         print("\n".join(f"{q['question']}\n❯ 1. A\n  2. B" for q in qs) + "\nEnter to select · Esc to cancel", flush=True)
-        got = answer(len(qs))
+        got = answers(qs) if cmd == "ASKM" else answer(len(qs))
         if got is None:
             return interrupted()
         hook("PostToolUse", tool_name="AskUserQuestion")

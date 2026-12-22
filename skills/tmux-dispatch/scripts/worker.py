@@ -19,8 +19,10 @@ Runs on the machine where that tmux is (Python 3.8+, no install). Over SSH the s
                                   through watch. --no-wait is accepted and does nothing.
   wait <t> [--id ID] [--timeout S]  for a person at the keyboard: wait for the reply to message ID (without --id, the next turn)
   choose <t> N [--b64 TEXT]       answer the question on screen with option N (TEXT: typed after it, for "type something else")
+                                  + "note" when the ledger (dispatch/log.md here) has no user decision since the question nor an open delegation for it: write the ledger line and the notice
                                   a list without numbers (the folder-trust question): N counts its lines from the top
   choose <t> --each 1,2           a form of several questions (tabs): one number per question, then Submit; answered = hook saw it
+                                  a multi-select question takes several (1+3) or none (0): --each 1+3,2 · --each 0,2 · --each 1+3
   (state)                         state_hook.py, put on every machine by install.sh: the worker's own Claude writes
                                   busy/menu(+questions)/idle, turn/done/ask numbers and by/id to ~/.claude/dispatch-state/<pane>.json;
                                   every command reads that, not the screen. A pane without it is "unknown".
@@ -81,6 +83,38 @@ def job(text):
 
 def out(d, code=0):
     print(json.dumps(d, ensure_ascii=False)); sys.exit(code)
+
+
+PICKED_NOTE = "If you picked this yourself, write a decided: line in the ledger (and a delegated: line if there was none) and send the [chose for you] notice (ignore this if the user picked)"
+
+
+def picked_note(t, at):
+    """After choose: {} when the ledger (dispatch/log.md under the cwd) shows the user's own decision since the question came
+    up (a `decided:` line without "(why:") or an open `delegated:` line for this worker (or its group), else a reminder.
+    No ledger here (over SSH, another folder) = the reminder every time."""
+    d = next((p for p in ("dispatch", os.path.join("docs", "dispatch")) if os.path.exists(os.path.join(p, "log.md"))), None)
+    if not d:
+        return {"note": PICKED_NOTE}
+    try:
+        b = json.load(open(os.path.join(d, "board.json")))
+    except (OSError, ValueError):
+        b = {}
+    names = {w.get("name") for w in b.get("workers", []) if w.get("pane") == t and w.get("host", "local") == "local"}
+    names |= {g.get("name") for g in b.get("groups", []) if names & set(g.get("workers", []))}
+    opened = []
+    for line in open(os.path.join(d, "log.md"), encoding="utf-8"):
+        m = re.match(r"- (\d{4}-\d\d-\d\d \d\d:\d\d)(?: [^ ·]+)? · dispatch · (decided|note): (.*)", line)
+        if not m:
+            continue
+        body = m[3].strip()
+        if m[2] == "note" and body.startswith("delegation done:"):
+            opened = [o for o in opened if o != body[len("delegation done:"):].strip()]
+        elif m[2] == "note" and body.startswith("delegated:"):
+            opened.append(body[len("delegated:"):].split(" — ")[0].strip())
+        elif m[2] == "decided" and "(why:" not in body and \
+                datetime.datetime.strptime(m[1], "%Y-%m-%d %H:%M").timestamp() >= at - 60:  # ledger time is local
+            return {}  # minute marks: a line written in the question's own minute counts
+    return {} if any(o.split(" · ")[0].strip() in names for o in opened) else {"note": PICKED_NOTE}
 
 
 def tm(*a):
@@ -912,21 +946,33 @@ if a.cmd == "stop":
 if a.cmd == "choose":
     st, s = state(t)
     h = hooked(t) or {}
+    asked = h.get("at") if h.get("state") == "menu" else time.time() - 600  # when the question came up
     qs = h.get("questions") if st == "menu" and not plain_options(s) else None
     if qs:  # a question from the hook: one number per question (tabs), then Submit when there are several (tested on a real pane)
-        picks = [int(x) for x in a.each.split(",")] if a.each else ([a.n] if a.n is not None else [])
-        if len(picks) != len(qs) or any(not 1 <= n <= len(q.get("options", [])) + 1 for n, q in zip(picks, qs)):
-            out({"error": f"give one option per question ({len(qs)}: --each 1,2,...)", "questions": qs}, 2)
-        for n in picks:
-            tm("send-keys", "-t", t, str(n)); time.sleep(1)
+        # multi-select (seen on 2.1.352): a number only toggles its box, Right moves on (to the next tab, or to
+        # the Submit line of a lone question); nothing toggled is submitted as "Not answered". No typed answer there.
+        multi = [bool(q.get("multiSelect")) for q in qs]
+        try:
+            picks = [[int(x) for x in p.split("+") if x != "0"] for p in a.each.split(",")] if a.each else ([[a.n]] if a.n is not None else [])
+        except ValueError:
+            picks = []
+        if len(picks) != len(qs) or any(not (m or len(p) == 1) or any(not 1 <= n <= len(q.get("options", [])) + (not m) for n in p)
+                                        for p, q, m in zip(picks, qs, multi)):
+            out({"error": f"give one option per question ({len(qs)}: --each 1,2,...; a multi-select one takes 1+3, or 0 for none)", "questions": qs}, 2)
+        for p, m in zip(picks, multi):
+            for n in p:
+                tm("send-keys", "-t", t, str(n)); time.sleep(1)
+            if m:
+                tm("send-keys", "-t", t, "Right"); time.sleep(1)
         if text:
             time.sleep(1); paste(t, text, verify=False)
-        if len(qs) > 1:
+        if len(qs) > 1 or multi[0]:
             tm("send-keys", "-t", t, "Enter")  # the review tab opens on "Submit answers"
+        picks = [p if m else p[0] for p, m in zip(picks, multi)]
         for _ in range(10):  # answered = the hook saw the tool finish (PostToolUse), not a guess from the screen
             time.sleep(1)
             if (hooked(t) or {}).get("state") != "menu":
-                out({"chose": picks, "answered": True, "state": state(t)[0]})
+                out({"chose": picks, "answered": True, "state": state(t)[0], **picked_note(t, asked)})
         out({"chose": picks, "answered": False, "state": "menu", "screen": screen(t, 25)}, 1)
     opts = plain_options(s)
     if st == "menu" and opts and not any(MENU.match(l) for l in s):
@@ -937,7 +983,7 @@ if a.cmd == "choose":
             tm("send-keys", "-t", t, "Down" if a.n - 1 > cur else "Up"); time.sleep(0.3)
         tm("send-keys", "-t", t, "Enter"); time.sleep(2)
         st, s = state(t)
-        out({"chose": a.n, "option": opts[a.n - 1].strip(" ❯"), "state": st, "screen": s[-25:] if st == "menu" else []})
+        out({"chose": a.n, "option": opts[a.n - 1].strip(" ❯"), "state": st, "screen": s[-25:] if st == "menu" else [], **picked_note(t, asked)})
     if st != "menu" or not any(re.match(rf"^\s*(❯\s*)?{a.n}\.\s", l) for l in s):
         out({"error": f"no option {a.n} on screen (state {st})", "screen": s[-25:]}, 2)
     tm("send-keys", "-t", t, str(a.n))
@@ -945,7 +991,7 @@ if a.cmd == "choose":
         time.sleep(1); paste(t, text, verify=False)  # typed into the question's own field, not the input box
     time.sleep(1)
     st, s = state(t)
-    out({"chose": a.n, "state": st, "screen": s[-25:] if st == "menu" else []})
+    out({"chose": a.n, "state": st, "screen": s[-25:] if st == "menu" else [], **picked_note(t, asked)})
 if a.cmd == "wait":
     wait(t, a.id, a.timeout, 0)
 

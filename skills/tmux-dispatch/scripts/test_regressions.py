@@ -38,8 +38,8 @@ def board():
         json.dump({"workers": [{"name": n, "host": "local", "pane": p} for n, p in panes.items()]}, f)
 
 
-def w(*a, inp=None, timeout=60):
-    r = subprocess.run([sys.executable, "-B", W, *a], capture_output=True, text=True, env=ENV, input=inp, timeout=timeout)
+def w(*a, inp=None, timeout=60, cwd=None):
+    r = subprocess.run([sys.executable, "-B", W, *a], capture_output=True, text=True, env=ENV, input=inp, timeout=timeout, cwd=cwd)
     try:
         return r.returncode, json.JSONDecoder().raw_decode(r.stdout)[0]
     except ValueError:
@@ -263,6 +263,32 @@ def r_tabs():
     code, r = w("choose", p, "--each", "1,2")
     assert code == 0 and r.get("answered"), r
     assert [e["event"] for e in events(20)] == ["end"]
+
+
+@case("a background subagent's tools overwrote the question's state with busy → choose refused", 'subagent tools during a question', 'ASKSUB: one menu event (with questions) → choose')
+def r_sub_tools():
+    p = open_pane("sub"); settle()
+    ask(p, "ASKSUB 1")
+    ev = events(20)
+    assert [e["event"] for e in ev] == ["menu"] and ev[0]["questions"], ev  # once, with its questions
+    assert status(p)["state"] == "menu"
+    code, r = w("choose", p, "1")
+    assert code == 0 and r.get("answered"), r
+    assert [e["event"] for e in events(20)] == ["end"]
+
+
+@case('a multi-select question could not be answered (none picked, two or more)', 'multi-select question', 'ASKM 2: --each 1+2,2 / 0,1')
+def r_multi():
+    p = open_pane("multi"); settle()
+    for each, got in (("1+2,2", "1+2,2"), ("0,1", "0,1")):
+        ask(p, "ASKM 2")
+        assert [e["event"] for e in events(20)] == ["menu"]
+        code, r = w("choose", p, "--each", "1,1+2")
+        assert code == 2, r  # two numbers for a pick-one question: refused
+        code, r = w("choose", p, "--each", each)
+        assert code == 0 and r.get("answered"), r
+        ev = events(20)
+        assert [e["event"] for e in ev] == ["end"] and got in json.dumps(ev[0], ensure_ascii=False), ev
 
 
 @case('a claude -p inside the pane overwrote the state', '', 'INNER: still busy after the inner Stop')
@@ -595,6 +621,30 @@ def r_same_folder():
     assert da["sid"] != db["sid"], (da["sid"], db["sid"])
 
 
+@case('dispatch picked for the user and left no ledger line or notice', 'approvals picked under "do it yourself" left no ledger line', 'PERM → choose: no ledger, empty ledger, closed delegation → note; a user decision line or an open delegation (group name) → no note')
+def r_picked_note():
+    p = open_pane("pick"); settle()
+    log = os.path.join(DISP, "dispatch", "log.md")
+    with open(os.path.join(DISP, "dispatch", "board.json")) as f:
+        b = json.load(f)
+    b["groups"] = [{"name": "group a", "workers": ["pick"]}]
+    with open(os.path.join(DISP, "dispatch", "board.json"), "w") as f:
+        json.dump(b, f)
+    now = time.strftime("%Y-%m-%d %H:%M")
+    for ledger, cwd, want in [(None, TMP, True), ("", DISP, True),
+                              (f"- {now} · dispatch · decided: approval screen → 1\n", DISP, False),
+                              (f"- {now} · dispatch · decided: approval screen → 1 (why: the user approved it earlier)\n", DISP, True),
+                              (f"- {now} · dispatch · note: delegated: group a · deploy — approval screens are the dispatch's\n", DISP, False),
+                              (f"- {now} · dispatch · note: delegated: pick · deploy — scope\n- {now} · dispatch · note: delegation done: pick · deploy\n", DISP, True)]:
+        if ledger is not None:
+            with open(log, "w") as f:
+                f.write(ledger)
+        ask(p, "PERM"); until(p, lambda d: d["state"] == "menu")
+        code, r = w("choose", p, "1", cwd=cwd)
+        assert code == 0 and ("note" in r) == want, (ledger, r)
+        settle()
+
+
 @case('a question told up to 20 s late', 'the other panel saw it at once, watch every 20 s', 'watch every 30 s, fast look 1 s: a question after the first full look is told within 15 s, looks on the clock marks')
 def r_fast_look():
     p = open_pane("fast"); settle()
@@ -634,6 +684,23 @@ def r_no_pane():
 @case('a decision written only in the summary: no Need!', '', 'the header asks for a choice question')
 def r_header():
     assert "AskUserQuestion" in open(W).read().split("# ask")[-1]
+
+
+@case('Codex version missing on the panel', 'panel card shows versions', 'codex --version is read only at SessionStart and stays for the next turns')
+def r_codex_version():
+    home = os.path.join(TMP, "cv-home"); bin_ = os.path.join(TMP, "cv-bin")
+    os.makedirs(bin_, exist_ok=True)
+    with open(os.path.join(bin_, "codex"), "w") as f:
+        f.write("#!/bin/sh\necho codex-cli 9.9.9\n")
+    os.chmod(os.path.join(bin_, "codex"), 0o755)
+    env = dict(os.environ, HOME=home, PATH=bin_ + ":/usr/bin:/bin", TMUX_PANE="%cv-none")  # no such pane: the hook writes
+    hook = lambda ev: subprocess.run([sys.executable, "-B", HOOK], input=json.dumps({"hook_event_name": ev, "session_id": "s"}), text=True, env=env, check=True)
+    f = os.path.join(home, ".claude", "dispatch-state", "cv-none.json")
+    hook("SessionStart")
+    assert json.load(open(f)).get("codex_version") == "9.9.9", open(f).read()
+    os.remove(os.path.join(bin_, "codex"))  # gone now: only a start reads it again
+    hook("UserPromptSubmit"); hook("Stop")
+    assert json.load(open(f)).get("codex_version") == "9.9.9", open(f).read()
 
 
 # already tested statically (test_worker.py, board tests): cursor on a menu without numbers, the folder-trust screen,

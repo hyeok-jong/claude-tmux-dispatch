@@ -449,3 +449,79 @@ import { FRAME_MS } from '../hooks/register'
 test('the pane redraws for motion once a second, not four times (12-18% of a core at 250 ms)', () => {
   expect(FRAME_MS).toBe(1000)
 })
+
+import { standingDelegations } from '../hooks/register'
+test('standing delegations come from the project CLAUDE.md lines marked "- Standing delegation:"', () => {
+  const md = ['# p', '## Decided differently', '- Standing delegation: clearing worker chats is the dispatch\'s call: only when the chat is long and idle',
+    '- **Standing delegation**: carry review fixes through — to the end', '- a line with only the word delegation', '- standing without the colon'].join('\n')
+  expect(standingDelegations(md)).toEqual([
+    { who: 'standing', what: 'clearing worker chats is the dispatch\'s call', scope: 'only when the chat is long and idle', workers: [] },
+    { who: 'standing', what: 'carry review fixes through', scope: 'to the end', workers: [] },
+  ])
+  expect(standingDelegations('')).toEqual([])
+})
+
+test('the pane shows a standing delegation on dispatch\'s card, not on a worker\'s', async ($, on) => {
+  mock.store(on)
+  const clock = mock.clock(on)
+  const board = { worker: '/w.py', workers: [{ name: 'w1', host: 'local', pane: 'w1:0.0' }] }
+  on('process.run', () => ({ value: { exitCode: 0, stdout: JSON.stringify({ state: 'idle', screen: ['❯'], reply: '', job: {} }), stderr: '' } }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path.endsWith('/dispatch/board.json') }) as never)
+  on('fs.read', ($, e) => (e.path.endsWith('/m/CLAUDE.md') ? { value: '- Standing delegation: carry review fixes through — to the end' } : e.path.endsWith('/log.md') ? { value: '' }
+    : e.path.endsWith('board.json') ? { value: JSON.stringify(board) } : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never)
+  on('fs.write', () => ({ value: undefined }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }) as never)
+  await $.session.start({ cwd: '/m', surface: null } as never)
+  await clock.advance(21_000)
+  const ui = await $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'Pane', requestId: 'dispatch-board',
+    props: { bodyColumns: 100, maxRows: 100, scroll: { offset: 0, bodyRows: 100 }, view: {} } } as never)
+  expect(await ui.find({ type: 'Text', text: /🔵 1 delegated · carry review fixes through/ })).toBeDefined()
+  await ui.press({ key: 'card-dispatch' })
+  expect(await ui.find({ type: 'Text', text: /\(standing\): carry review fixes through — to the end/ })).toBeDefined()
+  await ui.unmount()
+})
+
+import { chipLines, chipRows } from '../hooks/register'
+test('the info line: ⌂ / Claude model │ account │ version / its limits / Codex, nothing blank, no padding', () => {
+  const a = chipRows({ host: 'box1', docker: 'x', project: 'p' }, { model: 'claude-opus-5-5', email: 'e@x', plan: 'Max', cc: '2.1.355', codex: '0.179.0' }, { five: 75 },
+    [{ name: '30d', pct: 2 }], false, 0)
+  expect(a.map(r => r.label)).toEqual(['⌂', 'Claude', '', 'Codex'])
+  expect(a.map(r => r.chips.map(c => c.text))).toEqual([['box1', 'docker x', 'p'], ['Opus 5.5', 'e@x · Max', 'v2.1.355'], ['5h 75%'], ['v0.179.0', '30d 2%']])
+  expect(a[2]!.chips[0]!.color).toBe('warning')
+  const b = chipRows({ host: 'this machine', project: 'q' }, { model: 'claude-sonnet-5-5' })
+  expect(b.map(r => r.label)).toEqual(['⌂', 'Claude'])  // no limits, no Codex: no rows for them
+  expect(b[1]!.chips.map(c => c.text)).toEqual(['Sonnet 5.5'])
+  expect(chipRows({ host: 'h' }, {}, undefined, undefined, true)).toHaveLength(1)  // compact: one row
+  expect(chipLines(a[1]!.chips, 74)).toHaveLength(1)
+  const narrow = chipLines(a[1]!.chips, 7 + 'Opus 5.5 │ e@x · Max'.length)
+  expect(narrow.map(l => l.map(c => c.text))).toEqual([['Opus 5.5', 'e@x · Max'], ['v2.1.355']])  // whole pieces move down
+})
+
+test('the pane draws the versions in the card info rows, pieces split by a faint bar', async ($, on) => {
+  mock.store(on)
+  const clock = mock.clock(on)
+  const board = { worker: '/w.py', workers: [{ name: 'w1', host: 'local', pane: 'w1:0.0' }] }
+  on('process.run', ($, e) => ({ value: { exitCode: 0, stdout: JSON.stringify((e as { argv: string[] }).argv[1] === '-'
+    ? { model: 'claude-opus-5-5', cc: '2.1.355', codex: '0.179.0' } : { state: 'idle', screen: ['❯'], reply: 'Summary:\ndone', job: {} }), stderr: '' } }) as never)
+  on('fs.exists', ($, e) => ({ value: e.path.endsWith('/dispatch/board.json') }) as never)
+  on('fs.read', ($, e) => (e.path.endsWith('board.json') ? { value: JSON.stringify(board) } : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never)
+  on('fs.write', () => ({ value: undefined }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }) as never)
+  await $.session.start({ cwd: '/m', surface: null } as never)
+  await clock.advance(21_000)
+  const ui = await $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'Pane', requestId: 'dispatch-board',
+    props: { bodyColumns: 100, maxRows: 100, scroll: { offset: 0, bodyRows: 100 }, view: {} } } as never)
+  expect(await ui.find({ type: 'Text', text: /^v2\.1\.355$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^v0\.179\.0$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Codex/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^ │ $/ })).toBeDefined()
+  await ui.unmount()
+})

@@ -61,9 +61,7 @@
   .n { color: var(--ink-soft); font-variant-numeric: tabular-nums; }
   .name { font-weight: 650; font-size: 15px; }
   .star { color: var(--working); margin-left: 6px; font-size: 12px; }
-  .meta { grid-column: 2 / 4; display: flex; gap: 12px; color: var(--ink-soft); font-size: 13px; min-width: 0; }
-  .meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .meta span + span { flex-shrink: 0; }
+  .meta { grid-column: 2 / 4; color: var(--ink-soft); font-size: 13px; }
   .state { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--c); white-space: nowrap; }
   .state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c); }
   @media (prefers-reduced-motion: no-preference) { .working .state::before { animation: pulse 1.6s ease-in-out infinite; } }
@@ -81,7 +79,11 @@
   .lines dd { margin: 0; overflow: hidden; overflow-wrap: anywhere; }
   .lines .t { color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-right: 8px; }
   .empty { color: var(--ink-soft); }
-  .who { grid-column: 2 / 4; color: var(--ink-soft); font-size: 13px; overflow-wrap: anywhere; }
+  /* the info rows: ⌂ / Claude / its limits / Codex, pieces split by a faint bar (register.tsx chipRows) */
+  .chips { grid-column: 2 / 4; display: grid; gap: 2px; margin-top: 4px; font-size: 13px; }
+  .chiprow { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: baseline; }
+  .chiprow > b { font-weight: 600; color: var(--ink-soft); } .chiprow > b.lab-claude { color: var(--claude); } .chiprow > b.lab-codex { color: #0f8f82; }
+  .chipset > span { white-space: nowrap; } .chipset .bar { color: color-mix(in srgb, var(--ink-soft) 45%, transparent); white-space: normal; }
 
   .foot { display: flex; align-items: flex-start; gap: 12px; }
   details { flex: 1; min-width: 0; }
@@ -117,8 +119,6 @@
     .lines, .foot { margin-left: 0; }
     .card { grid-template-columns: minmax(0, 1fr); }
     .mascot { display: none; }
-    .meta { flex-wrap: wrap; gap: 0 12px; }
-    .meta span + span { flex-shrink: 1; }
     .card { min-width: 0; }
   }
 </style>
@@ -213,19 +213,6 @@ function resetText(at) {
   const d = new Date(at * 1000), hm = d.toTimeString().slice(0, 5), left = at * 1000 - Date.now()
   return left < 432e5 ? ` (${hm})` : left < 7 * 864e5 ? ` (${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${hm})` : ` (${d.getMonth() + 1}/${d.getDate()})`
 }
-function usedEl(u) {
-  const t = [u?.five != null ? `5h ${u.five}%${resetText(u.five_reset)}` : '', u?.week != null ? `Week ${u.week}%${resetText(u.week_reset)}` : ''].filter(Boolean).join(' · ')
-  if (!t) return null
-  const top = Math.max(u.five ?? 0, u.week ?? 0)
-  return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Claude account limit used (5-hour, weekly)' }, t)
-}
-
-// Codex usage beside Claude's: "Codex 30d 2% (1/20)", same levels (register.tsx codexUsageText)
-function codexUsedEl(u) {
-  if (!u?.length) return null
-  const top = Math.max(...u.map(x => x.pct))
-  return el('span', { class: `used${top >= 90 ? ' danger' : top >= 70 ? ' warn' : ''}`, title: 'Codex account limit used' }, `Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')}`)
-}
 // in a Codex box, beside its name: "30d 25% used · 75% left (1/20)" (register.tsx codexLeftText)
 function codexLeftEl(u) {
   if (!u?.length) return null
@@ -294,7 +281,21 @@ const questionText = qs => qs.map((q, i) => [
   ...(q.options ?? []).map((o, j) => `  ${j + 1}. ${o.label}${o.description ? ` — ${o.description}` : ''}`),
 ].join('\n')).join('\n\n')
 
-function card({ name, n, state, running, now, reply, questions, role, where, who, lead, usage, codex, codexLog, codexNotes, codexUsage, shells, dels }) {
+// a card's info rows, as the pane's chipRows: ⌂ machine; Claude model │ account │ version; its limits; Codex version │ limits
+const level = top => (top >= 90 ? 'used danger' : top >= 70 ? 'used warn' : 'used')  // the .used colors, as before
+function chipRows(at, i = {}, u, cu) {
+  const keep = l => l.filter(c => c.text)
+  const usage = [u?.five != null ? `5h ${u.five}%${resetText(u.five_reset)}` : '', u?.week != null ? `Week ${u.week}%${resetText(u.week_reset)}` : ''].filter(Boolean).join(' · ')
+  const rows = [{ label: '⌂', chips: keep([{ text: at.host }, { text: at.docker ? `docker ${at.docker}` : '' }, { text: at.project ?? '' }]) },
+    { label: 'Claude', chips: keep([{ text: shortModel(i.model) || '…' }, { text: [i.email, i.plan].filter(Boolean).join(' · ') }, { text: i.cc ? `v${i.cc}` : '', title: 'Claude Code version' }]) }]
+  if (usage) rows.push({ label: '', chips: [{ text: usage, level: level(Math.max(u?.five ?? 0, u?.week ?? 0)), title: 'Claude account limit used (5-hour, weekly)' }] })
+  const cx = (cu ?? []).map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')
+  if (i.codex || cx) rows.push({ label: 'Codex', chips: keep([{ text: i.codex ? `v${i.codex}` : '', title: 'Codex version' },
+    { text: cx, level: level(Math.max(0, ...(cu ?? []).map(x => x.pct))), title: 'Codex account limit used' }]) })
+  return rows
+}
+
+function card({ name, n, state, running, now, reply, questions, role, chips, lead, codex, codexLog, codexNotes, codexUsage, shells, dels }) {
   const [label, cls] = LOOK[state] ?? LOOK.error
   // the badge is Claude's own state; the label adds its Still running job: Working · Running · Done
   const lines = [[state === 'busy' ? 'Working' : running ? 'Running' : 'Done', now || el('span', { class: 'empty' }, 'Nothing yet')]]
@@ -318,9 +319,10 @@ function card({ name, n, state, running, now, reply, questions, role, where, who
       el('span', { class: 'n' }, n),
       el('span', {}, el('span', { class: 'name' }, name), lead ? el('span', { class: 'star', title: 'Lead' }, '★') : null),
       el('span', { class: 'state' }, label),
-      el('div', { class: 'meta' }, role ? el('span', {}, role) : null, el('span', {}, where)),
-      who || usage || codexUsage ? el('div', { class: 'who' }, who, who && usedEl(usage) ? ' · ' : '', usedEl(usage),
-        codexUsedEl(codexUsage) && (who || usedEl(usage)) ? ' · ' : '', codexUsedEl(codexUsage)) : null),
+      role ? el('div', { class: 'meta' }, role) : null,
+      el('div', { class: 'chips' }, chips.map(({ label, chips: cs }) => el('div', { class: 'chiprow' }, el('b', { class: `lab-${label.toLowerCase()}` }, label),
+        // a nbsp before the bar: a line may end on a bar, never start with one
+        el('div', { class: 'chipset' }, cs.flatMap((c, k) => [k ? el('span', { class: 'bar' }, '\u00a0│ ') : null, el('span', { class: c.level ?? '', title: c.title ?? '' }, c.text)])))))),
     el('dl', { class: 'lines' }, lines.flatMap(([k, v]) => [el('dt', { class: `l-${k.toLowerCase()}` }, k), el('dd', {}, v)])),
     ...(codex ?? []).map(c => codexBox(c, codexUsage)), ...codexShown(codexLog, data.codexClosed).map(c => codexDoneBox(c, codexUsage)),
     ask || det ? el('div', { class: 'foot' }, ask, det) : null,
@@ -334,7 +336,6 @@ function render() {
   const workers = data.workers ?? []
   const groups = data.groups ?? []
   const leads = new Set(groups.map(g => g.lead))
-  const whoLine = i => [shortModel(i?.model), i?.email, i?.plan].filter(Boolean).join(', ')
   const lastOf = (name, kind) => entries.findLast(e => e.who === name && e.kind === kind)
 
   const cards = rows.map((r, i) => {
@@ -345,8 +346,8 @@ function render() {
     const now = [open && asked.from && `${asked.from} →`, clean(r.activity)].filter(Boolean).join(' ')
     return { name: r.name, n: r.n ?? i + 1, state, running: r.running, now, reply: r.reply, questions: r.questions, role: r.role, codex: r.codex, codexLog: r.codexLog,
       codexNotes: entries.filter(e => e.who === r.name && e.kind === 'note' && /^Codex/.test(e.text)).slice(-5).reverse(), codexUsage: r.codexUsage, shells: r.shells,
-      where: [w.host === 'local' ? 'this machine' : w.host, w.docker ? `docker ${w.docker}` : '', info[r.name]?.project ?? w.project].filter(Boolean).join(' › '),
-      who: whoLine(info[r.name]), lead: leads.has(r.name), usage: r.usage, dels: (data.delegations ?? []).filter(d => d.workers.includes(r.name)) }
+      chips: chipRows({ host: w.host === 'local' ? 'this machine' : w.host, docker: w.docker, project: info[r.name]?.project ?? w.project }, info[r.name], r.usage, r.codexUsage),
+      lead: leads.has(r.name), dels: (data.delegations ?? []).filter(d => d.workers.includes(r.name)) }
   })
   // dispatch's open decisions from the ledger, as the pane works them out (register.tsx openDecisions)
   const decisions = data.decisions ?? []
@@ -356,7 +357,7 @@ function render() {
     now: data.me === 'waiting' ? 'waiting for your answer'
       : [decisions.length ? `${decisions.length} pending · ${decisions.join('; ')}` : '', jobs.length ? `${jobs.length} running · ${jobs.join('; ')}` : ''].filter(Boolean).join(' / ')
         || (me === 'busy' ? 'relaying and writing up' : 'waiting for your next request'),
-    where: ['this machine', info.dispatch?.project].filter(Boolean).join(' › '), who: whoLine(info.dispatch), dels: data.delegations ?? [] }
+    chips: chipRows({ host: 'this machine', project: info.dispatch?.project }, info.dispatch), dels: data.delegations ?? [] }
 
   const count = k => cards.filter(c => c.state === k).length + (k === 'menu' ? decisions.length : 0)
   const runs = cards.filter(c => c.running).length + jobs.length

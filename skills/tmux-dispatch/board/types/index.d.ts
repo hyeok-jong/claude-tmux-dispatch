@@ -38,14 +38,14 @@ export type Question = { question: string; header?: string; multiSelect?: boolea
 /** One ledger line. `from`: the worker whose result dispatch passed on, when it says so. */
 export type Entry = { time: string; who: string; kind: string; text: string; from: string }
 
-/** Where a session runs and as whom; from assets/info.py. */
-export type Info = { host?: string; project?: string; email?: string; plan?: string; model?: string }
+/** Where a session runs and as whom; from assets/info.py. cc: Claude Code's version, codex: Codex's (read once at session start). */
+export type Info = { host?: string; project?: string; email?: string; plan?: string; model?: string; cc?: string; codex?: string }
 
 /** What the history area shows: '' nothing, 'all', or one worker's name. */
 export type View = { open: string; density?: number; codex?: string } // density 2 full, 1 compact, 0 one line; codex: the run whose result is unfolded
 
 declare module 'claude-code' {
   interface PluginState {
-    'dispatch-board': { rows: Shaped<Row[]>; log: Shaped<Entry[]>; view: View; tick: number; me: string; info: Shaped<Record<string, Info>>; web: boolean; closed: boolean; codexClosed: string[] }
+    'dispatch-board': { standing: { who: string; what: string; scope: string; workers: string[] }[]; rows: Shaped<Row[]>; log: Shaped<Entry[]>; view: View; tick: number; me: string; info: Shaped<Record<string, Info>>; web: boolean; closed: boolean; codexClosed: string[] }
   }
 }
