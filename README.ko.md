@@ -1,6 +1,6 @@
 # claude-tmux-dispatch
 
-**동시에 쓰는 Claude Code 대화 수십 개를 한 곳에서 조종하는 Main.** 프로젝트마다, 기계마다, GPU 서버와 컨테이너마다 Claude Code 대화를 여러 개 열어 두고 쓰고 있다면, tmux-dispatch는 그중 하나를 **dispatch**(지휘 본부)으로 만듭니다. 한 화면에서 모든 대화를 지켜보고, 일을 맡기고, 그 대화들의 승인·선택 질문에 답합니다.
+**동시에 쓰는 Claude Code 대화 수십 개를 한 곳에서 조종하는 dispatch.** 프로젝트마다, 기계마다, GPU 서버와 컨테이너마다 Claude Code 대화를 여러 개 열어 두고 쓰고 있다면, tmux-dispatch는 그중 하나를 **dispatch**(지휘 본부)로 만듭니다. 한 화면에서 모든 대화를 지켜보고, 일을 맡기고, 그 대화들의 승인·선택 질문에 답합니다.
 
 <p align="center">
   <picture>
@@ -13,7 +13,7 @@
 
 이것으로 할 수 있는 대표적인 예 — **내 PC를 허브로 서버끼리 함께 일하기:** 서로 직접 연결되지 않는 두 SSH 서버(다른 기관, 서로 다른 방화벽 안, 네트워크·계정 공유 없음)도 한 목표를 같이 할 수 있습니다. dispatch가 서버 A의 결과를 받아 서버 B의 일꾼에게 넘깁니다.
 
-[English README](README.md) · [가이드 (한국어)](docs/guide.ko.md) · [Guide (English)](docs/guide.md)
+[English README](README.md) · [가이드 (한국어)](docs/guide.ko.md) · [실제로 쓰는 예](docs/examples.ko.md) · [Guide (English)](docs/guide.md)
 
 
 > [!IMPORTANT]
@@ -100,6 +100,22 @@ dispatch 대화에 이렇게 말합니다.
 dispatch가 창을 찾아 머리말(`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`)을 붙여 일을 보내고, `watch` 하나를 켜 두어 어느 일꾼이든 끝나거나 질문하면 알림을 받고, 질문을 전하고, 끝나면 한 줄로 알립니다. 현황판을 쓰려면 `dispatch/board.json`을 만들어 달라고 하고(예: [`examples/dispatch/`](examples/dispatch/)) `claude --continue`로 다시 켭니다.
 
 명령과 출력까지 한 단계씩 따라 하는 설명은 [가이드](docs/guide.ko.md)에 있습니다.
+
+## 이렇게 말하면 된다
+
+매일 쓰는 dispatch에서 고른 말입니다(이름은 지어낸 것). 장부에 남는 줄까지 담은 더 많은 예는 [실제로 쓰는 예](docs/examples.ko.md)에 있습니다.
+
+| 이렇게 말하면 | dispatch는 |
+|---|---|
+| "~/code/blog에 창 열어서 글 하나 써 줘." | 그 폴더에 tmux 창을 열고, 폴더 신뢰 질문을 보여 주고, 등록하고 일을 보낸다 |
+| "blog 꺼 줘." | blog에 남은 일을 보여 주고 한 번 더 물은 뒤 끈다 |
+| "trainer랑 eval이 각자 표 만들고, report가 둘 다 합쳐." | 둘에게 한꺼번에 보내고, 둘 다 끝나면 결과를 넘긴다 |
+| "trainer 코드 묶음을 eval로 옮겨 줘." (서로 닿지 않는 서버) | 자기 기계를 거쳐 `scp`·`docker cp`, 양쪽 체크섬 확인 |
+| "1, 1, 1, 2" | 탭 네 개짜리 고르기 질문에 탭마다 번호 하나씩 넣는다 |
+| "배포까지 해. 네가 알아서 해." | 그 일 안의 '이번만 허용'만 대신 고르고, 🔵 Delegated를 띄우고, 고를 때마다 알린다 |
+| "앞으로 일꾼 대화 비우는 건 네가 판단해." | `CLAUDE.md`에 상시 위임을 적고, 대화가 길고·쉬고·push된 일꾼만 비운다 |
+| "현재 상황 요약해 줘." | 일꾼마다 지금 상태를 보고 표 하나, 그 아래 정할 것만 |
+| "코드를 Codex로 리뷰해, 읽기만." | 그 일꾼 Claude에 시키고, 끝나면 지적마다 확인하게 한다 |
 
 ## 동작 원리
 
@@ -202,6 +218,7 @@ skills/tmux-dispatch/
   board/                           Claude Code mod: 현황판 칸, 웹 현황판, 시험
 examples/dispatch/                 board.json, workers.md, log.md
 docs/guide.md, guide.ko.md         동작 원리, 따라 하기, 사용 예, 문제 해결
+docs/examples.md, examples.ko.md   실제로 쓰는 예: 이렇게 말하면 dispatch가 하는 일
 docs/demo/                         화면 그림을 만든 방법: example_board.py(예시 데이터), crop_ansi.py, render.py(tmux 캡처 → PNG/GIF)
 ```
 

@@ -13,7 +13,7 @@ Under the hood it is **multi-agent orchestration for Claude Code over tmux**: th
 
 One example of what that makes possible — **cross-server work through your PC as the hub:** two SSH servers that cannot reach each other (different institutions, separate firewalls, no shared network or accounts) can still work on one goal. The dispatch takes server A's result and hands it to the worker on server B.
 
-[한국어 README](README.ko.md) · [Full guide](docs/guide.md) · [가이드 (한국어)](docs/guide.ko.md)
+[한국어 README](README.ko.md) · [Full guide](docs/guide.md) · [Examples from real use](docs/examples.md) · [가이드 (한국어)](docs/guide.ko.md)
 
 
 > [!IMPORTANT]
@@ -97,6 +97,22 @@ Then tell the dispatch conversation:
 It finds the pane, sends the job with a header (`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`), keeps one `watch` running that tells it when any worker finishes or asks something, relays prompts, and answers with one line when the work is done. For the board, ask it to set up `dispatch/board.json` (example in [`examples/dispatch/`](examples/dispatch/)) and restart with `claude --continue`.
 
 The [guide](docs/guide.md) walks through this with every command and its output.
+
+## What you can say
+
+From a dispatch that runs every day (names made up). More, with the ledger lines each one leaves, in [Examples from real use](docs/examples.md).
+
+| You say | The dispatch |
+|---|---|
+| "Open a window in ~/code/blog and have it write a post." | opens a tmux window there, relays the folder-trust prompt, registers it and sends the job |
+| "Close blog." | lists what blog still has open, asks once more, then stops it |
+| "Have trainer and eval each make their table, then report merges both." | sends both at once, waits for both, hands the results on |
+| "Copy the code bundle from trainer to eval." (servers can't reach each other) | `scp` through its own machine and `docker cp`, checksums at both ends |
+| "1, 1, 1, 2" | answers a four-tab choice question, one number per tab |
+| "Deploy it. You handle it." | picks one-time approvals inside that job only, shows 🔵 Delegated, tells you each pick |
+| "From now on, clearing worker conversations is your call." | writes a standing delegation in `CLAUDE.md` and does it when a worker is long, idle and pushed |
+| "Where is everyone?" | one status table from each worker's live state, then only what you must decide |
+| "Have Codex review the code, read-only." | asks that worker's Claude; when the run ends, has it check each finding |
 
 ## How it works
 
@@ -199,6 +215,7 @@ skills/tmux-dispatch/
   board/                           Claude Code mod: board pane, web board, tests
 examples/dispatch/                 board.json, workers.md, log.md
 docs/guide.md, guide.ko.md         how it works, tutorial, recipes, FAQ
+docs/examples.md, examples.ko.md   examples from real use: what you say, what the dispatch does
 docs/demo/                         how the screenshots were made: example_board.py (example data), crop_ansi.py, render.py (tmux capture → PNG/GIF)
 ```
 
