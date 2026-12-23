@@ -15,14 +15,104 @@
 
 [English README](README.md) · [가이드 (한국어)](docs/guide.ko.md) · [실제로 쓰는 예](docs/examples.ko.md) · [Guide (English)](docs/guide.md)
 
-
-> [!IMPORTANT]
-> **가져다 쓰거나 고쳐서 배포한다면 출처를 꼭 밝혀 주세요.** MIT 라이선스라 자유롭게 쓰고 고치고 배포할 수 있습니다. MIT 조건대로 [LICENSE](LICENSE)의 저작권 고지는 그대로 두어야 하고, 더해서 이 저장소를 바탕으로 만든 것에는 링크와 함께 출처를 적어 주시길 부탁드립니다. 예:
-> `Based on claude-tmux-dispatch (https://github.com/hyeok-jong/claude-tmux-dispatch)`
-
 ![dispatch 대화가 두 일을 맡기고, 일꾼의 승인 질문을 전하고, 결과를 알리는 장면. 오른쪽은 실시간 현황판](docs/images/demo.gif)
 
 *데모용 가짜 프로젝트로 실제로 돌려 녹화했습니다(빠르게 재생). 이메일·기기 이름·경로는 바꿨습니다.*
+
+## 이렇게 쓰면 이렇게 된다
+
+매일 쓰는 dispatch에서 고른 다섯 장면입니다. 실제로 보이는 것까지 그대로 옮겼습니다(이름은 지어낸 것). 더 많은 예는 [실제로 쓰는 예](docs/examples.ko.md)에 있습니다.
+
+### 1. "네가 알아서 해": 일 하나의 결정을 dispatch가 맡고, 파란색으로 보인다
+
+> **나:** /login에 요청 제한 넣고 배포까지 해. 네가 알아서 해.
+
+"네가 알아서 해"("직접 해", "묻지 말고"도)는 이 일 안의 승인을 dispatch에 맡기는 말입니다. dispatch는 보내기 전에 자기가 정할 것과 여전히 나에게 물을 것을 장부에 적습니다:
+
+```
+- 17:00 · dispatch · note: delegated: api · /login 요청 제한, 배포까지 — 배포까지 가는 길의 이번만 허용과 단계 진행은
+  dispatch가, '항상 허용'과 제한 값 자체는 사용자에게
+- 17:01 · api · asked: /login 요청 제한 넣기, Codex가 코드 쓰게
+```
+
+그때부터 현황판의 그 일꾼 카드에 **🔵 Delegated**가 붙고, dispatch 카드에는 **🔵 1 delegated**가 셉니다. 어느 일이 나 없이 돌고 있는지 한눈에 보입니다:
+
+<p align="center"><img src="docs/images/board-delegated.png" width="420" alt="현황판: dispatch 카드에 파란 1 delegated, api 카드 이름 옆에 파란 Delegated, 그 안에 도는 Codex 상자"></p>
+
+일꾼이 그 범위 안의 승인을 물으면 dispatch가 답하고, 무엇을 왜 골랐는지 바로 알려 줍니다:
+
+```
+[chose for you] api · 새 시험 돌리기(npm test -- login) → 1 Yes, 이번만 (allowed: 배포까지 가는 길의 이번만 허용)
+What you want: /login 요청 제한과 배포 (맡길 때 하신 말)
+Worker's recommendation: 1 → kept
+바꾸고 싶으면 말해 주세요.
+```
+
+'항상 허용'이나 범위 밖의 것은 여전히 나에게 질문으로 옵니다. 일이 끝나면 장부에 `delegation done:`이 적히고 파란 표시가 사라집니다.
+
+### 2. 서로 닿지 않는 두 서버, 결과는 하나
+
+> **나:** trainer(gpu-a)랑 eval(gpu-b)이 각자 데이터로 정확도 표 만들고, report가 둘 다 합쳐.
+
+```
+dispatch  trainer와 eval에 보냈습니다. 끝나는 대로 알려 드릴게요.
+dispatch  trainer 끝: 표 push (a1f3c09).
+dispatch  eval에 trainer의 코드 묶음이 필요한데 gpu-b는 gpu-a에 닿지 않아 제가 옮깁니다:
+          gpu-a → dispatch/transfer/2026-01-12_code-bundle/ → gpu-b (eval-box 안으로 docker cp), sha256 같음.
+dispatch  eval 끝: 표 push (7be2d41). report에 두 표를 보냈습니다.
+```
+
+두 서버에 SSH로 닿아야 하는 것은 내 PC 하나뿐입니다. 서버끼리는 연결되지도, 계정을 나누지도 않습니다.
+
+### 3. 일꾼의 질문에 번호로 답하기
+
+일꾼이 고르기 질문을 띄우면 현황판 카드가 질문 전체와 함께 **Need!**로 바뀌고, dispatch는 선택지를 그대로 보여 줍니다:
+
+```
+report의 질문 (4개):
+1 크기 구간: 1) 작음·큼 (추천)  2) 4구간  3) 8구간
+2 데이터셋:  1) A·B, 나머지는 N/A 줄 (추천)  2) A·B만
+3 모양:      1) 표와 그림 (추천)  2) 표만  3) 그림만
+4 값:        1) 정확도만 (추천)  2) 정확도와 지연 시간
+```
+
+> **나:** 1, 1, 1, 2
+
+dispatch가 탭마다 번호 하나씩 그대로 넣습니다. 맞는 선택지가 없으면 내 말로 답하면 되고, 그 말이 "직접 입력" 칸에 들어갑니다.
+
+<p align="center"><img src="docs/images/board-need-shells.png" width="420" alt="현황판: Need! 카드에 일꾼의 질문과 번호 붙은 선택지"></p>
+
+### 4. "지금 어때?"
+
+> **나:** 현재 상황 요약해 줘.
+
+기록이 아니라 일꾼마다 지금 상태를 보고, 현황판 번호 그대로 표 하나로 답합니다:
+
+| # | 일꾼 | Claude | 밖에서 도는 것 |
+|---|---|---|---|
+| 1, 3 | web, blog | 쉼 | - |
+| 2 | report | 일하는 중: 13판, 그림 남음 | - |
+| 4 | trainer | 질문: 어느 split으로 평가할지 | 재학습 · 04:30 |
+| 5 | eval | 쉼 | - |
+
+표 아래에는 정할 것만 씁니다. 여기서는 trainer의 질문과 선택지입니다.
+
+### 5. 창 열기, 창 끄기
+
+> **나:** ~/code/blog에 창 열어서 이진 탐색 글 하나 써 줘.
+
+```
+dispatch  ~/code/blog에 tmux 창 blog를 엽니다 (claude-sonnet-5-5). 들여다보기: tmux attach -t blog
+dispatch  blog가 "이 폴더를 믿나요?"를 묻습니다: 1) No, exit  2) Yes, I trust this folder
+```
+
+> **나:** blog는 끝났어. 꺼 줘.
+
+```
+dispatch  blog에 남은 것: README 옛 스크린샷(미룸), 결정 대기 1개(그림 폭). 그래도 끌까요?
+```
+
+남은 일이 있으면 한 번 더 묻고, 그 뒤에 끄고 현황판에서 뺍니다.
 
 ## 왜 만들었나
 
@@ -100,22 +190,6 @@ dispatch 대화에 이렇게 말합니다.
 dispatch가 창을 찾아 머리말(`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`)을 붙여 일을 보내고, `watch` 하나를 켜 두어 어느 일꾼이든 끝나거나 질문하면 알림을 받고, 질문을 전하고, 끝나면 한 줄로 알립니다. 현황판을 쓰려면 `dispatch/board.json`을 만들어 달라고 하고(예: [`examples/dispatch/`](examples/dispatch/)) `claude --continue`로 다시 켭니다.
 
 명령과 출력까지 한 단계씩 따라 하는 설명은 [가이드](docs/guide.ko.md)에 있습니다.
-
-## 이렇게 말하면 된다
-
-매일 쓰는 dispatch에서 고른 말입니다(이름은 지어낸 것). 장부에 남는 줄까지 담은 더 많은 예는 [실제로 쓰는 예](docs/examples.ko.md)에 있습니다.
-
-| 이렇게 말하면 | dispatch는 |
-|---|---|
-| "~/code/blog에 창 열어서 글 하나 써 줘." | 그 폴더에 tmux 창을 열고, 폴더 신뢰 질문을 보여 주고, 등록하고 일을 보낸다 |
-| "blog 꺼 줘." | blog에 남은 일을 보여 주고 한 번 더 물은 뒤 끈다 |
-| "trainer랑 eval이 각자 표 만들고, report가 둘 다 합쳐." | 둘에게 한꺼번에 보내고, 둘 다 끝나면 결과를 넘긴다 |
-| "trainer 코드 묶음을 eval로 옮겨 줘." (서로 닿지 않는 서버) | 자기 기계를 거쳐 `scp`·`docker cp`, 양쪽 체크섬 확인 |
-| "1, 1, 1, 2" | 탭 네 개짜리 고르기 질문에 탭마다 번호 하나씩 넣는다 |
-| "배포까지 해. 네가 알아서 해." | 그 일 안의 '이번만 허용'만 대신 고르고, 🔵 Delegated를 띄우고, 고를 때마다 알린다 |
-| "앞으로 일꾼 대화 비우는 건 네가 판단해." | `CLAUDE.md`에 상시 위임을 적고, 대화가 길고·쉬고·push된 일꾼만 비운다 |
-| "현재 상황 요약해 줘." | 일꾼마다 지금 상태를 보고 표 하나, 그 아래 정할 것만 |
-| "코드를 Codex로 리뷰해, 읽기만." | 그 일꾼 Claude에 시키고, 끝나면 지적마다 확인하게 한다 |
 
 ## 동작 원리
 
@@ -240,4 +314,8 @@ claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (3
 
 ## 라이선스
 
-[MIT](LICENSE). 저작권 고지는 그대로 두고, 가져다 쓰거나 고칠 때는 링크와 함께 이 저장소를 출처로 밝혀 주세요(맨 위 안내 참고).
+[MIT](LICENSE). 저작권 고지는 그대로 두고, 가져다 쓰거나 고칠 때는 링크와 함께 이 저장소를 출처로 밝혀 주세요(아래 안내 참고).
+
+> [!IMPORTANT]
+> **가져다 쓰거나 고쳐서 배포한다면 출처를 꼭 밝혀 주세요.** MIT 라이선스라 자유롭게 쓰고 고치고 배포할 수 있습니다. MIT 조건대로 [LICENSE](LICENSE)의 저작권 고지는 그대로 두어야 하고, 더해서 이 저장소를 바탕으로 만든 것에는 링크와 함께 출처를 적어 주시길 부탁드립니다. 예:
+> `Based on claude-tmux-dispatch (https://github.com/hyeok-jong/claude-tmux-dispatch)`

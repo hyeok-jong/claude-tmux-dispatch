@@ -85,7 +85,9 @@ open(os.path.join(folder, "dispatch", "log.md"), "w").write("# Dispatch ledger\n
     f"- {t(48)} · data · done: index rebuilt (12,480 files)",
     f"- {t(40)} · web · asked: fix the login redirect loop",
     f"- {t(30)} · docs · asked: write up the benchmark results",
+    f"- {t(21)} · dispatch · note: delegated: api · rate limiting on /login, through deploy — one-time approvals and step order on the way to deploy; \"always allow\" and the limits themselves go to the user",
     f"- {t(20)} · api · asked: add rate limiting to /login, have Codex write it",
+    f"- {t(12)} · dispatch · decided: api · run the new tests (npm test -- login) → 1 Yes, this time (why: inside the delegation, the worker's own tests)",
     f"- {t(6)} · eval · done: Codex review done, 2 issues fixed, eval passes (acc 0.871)",
     f"- {t(4)} · dispatch · pending: release the new checkpoint today or after the full eval",
 ]) + "\n")

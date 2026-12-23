@@ -15,14 +15,104 @@ One example of what that makes possible — **cross-server work through your PC 
 
 [한국어 README](README.ko.md) · [Full guide](docs/guide.md) · [Examples from real use](docs/examples.md) · [가이드 (한국어)](docs/guide.ko.md)
 
-
-> [!IMPORTANT]
-> **Using, copying or adapting this project? Please credit it.** It is MIT-licensed, so you may use, change and redistribute it. MIT requires keeping the copyright notice in [LICENSE](LICENSE); beyond that, I ask that anything built from this repository names it with a link, for example:
-> `Based on claude-tmux-dispatch (https://github.com/hyeok-jong/claude-tmux-dispatch)`
-
 ![A dispatch conversation sends two jobs, relays a worker's permission question, and reports back, with the live board on the right](docs/images/demo.gif)
 
 *Recorded from a real run on a throwaway demo project (sped up). Email, host name and paths are replaced.*
+
+## See it in use
+
+Five things from a dispatch that runs every day, with what you actually see (names made up). More in [Examples from real use](docs/examples.md).
+
+### 1. "You handle it": the dispatch decides inside the job, and shows it in blue
+
+> **You:** Add rate limiting to /login and deploy it. You handle it.
+
+"You handle it" (also "your call", "don't ask me") hands the approvals inside this job to the dispatch. Before sending, it writes down what it may decide and what still comes to you:
+
+```
+- 17:00 · dispatch · note: delegated: api · rate limiting on /login, through deploy — one-time approvals and step order
+  on the way to deploy; "always allow" and the limits themselves go to the user
+- 17:01 · api · asked: add rate limiting to /login, have Codex write it
+```
+
+From then on the board marks the worker **🔵 Delegated**, and the dispatch card counts **🔵 1 delegated**, so you see at a glance which jobs run without you:
+
+<p align="center"><img src="docs/images/board-delegated.png" width="420" alt="The board: the dispatch card shows 1 delegated in blue, the api card shows Delegated in blue next to its name, with a Codex box running inside"></p>
+
+When the worker asks for a permission inside that scope, the dispatch answers it and tells you right away what it picked and why:
+
+```
+[chose for you] api · run the new tests (npm test -- login) → 1 Yes, this time (allowed: one-time approvals on the way to deploy)
+What you want: rate limiting on /login, deployed (your words when you handed it over)
+Worker's recommendation: 1 → kept
+Say so if you want it changed.
+```
+
+"Always allow", or anything outside the scope, still comes to you as a question. When the job is done, the ledger gets `delegation done:` and the blue mark goes.
+
+### 2. Two servers that can't reach each other, one result
+
+> **You:** Have trainer (gpu-a) and eval (gpu-b) each build the accuracy table on their own data, then have report merge both.
+
+```
+dispatch  Sent trainer and eval. I'll tell you as each one ends.
+dispatch  trainer finished: table pushed (a1f3c09).
+dispatch  eval needs trainer's code bundle and gpu-b can't reach gpu-a, so I'm carrying it:
+          gpu-a → dispatch/transfer/2026-01-12_code-bundle/ → gpu-b (docker cp into eval-box), sha256 matches.
+dispatch  eval finished: table pushed (7be2d41). Sent report both tables.
+```
+
+Your PC is the only machine that needs SSH to both servers. They never connect or share accounts.
+
+### 3. A worker's question, answered with numbers
+
+A worker puts up a choice question. The board turns its card into **Need!** with the whole question, and the dispatch shows you the options as they are:
+
+```
+report asks (4 questions):
+1 Size bands: 1) small and large (recommended)  2) 4 bands  3) 8 bands
+2 Datasets:   1) A and B, N/A rows for the others (recommended)  2) A and B only
+3 Shape:      1) table and figure (recommended)  2) table only  3) figure only
+4 Values:     1) accuracy only (recommended)  2) accuracy and latency
+```
+
+> **You:** 1, 1, 1, 2
+
+The dispatch types exactly that, one number per tab. None of the options fit? Say it in your own words and it goes into the "type something else" field.
+
+<p align="center"><img src="docs/images/board-need-shells.png" width="420" alt="The board with a Need! card showing the worker's question and its numbered options"></p>
+
+### 4. "Where is everyone?"
+
+> **You:** Where is everyone?
+
+It looks at every worker now (not at its notes) and answers with one table, numbered like the board:
+
+| # | worker | Claude | running outside |
+|---|---|---|---|
+| 1, 3 | web, blog | idle | - |
+| 2 | report | working: version 13, the figure is left | - |
+| 4 | trainer | question: which split to evaluate on | retraining · 04:30 |
+| 5 | eval | idle | - |
+
+Below it only what you must decide, here trainer's question with its options.
+
+### 5. Open a window, close a window
+
+> **You:** Open a window in ~/code/blog and have it write a post on binary search.
+
+```
+dispatch  Opening tmux window blog in ~/code/blog (claude-sonnet-5-5). Look in with: tmux attach -t blog
+dispatch  blog asks "Do you trust this folder?": 1) No, exit  2) Yes, I trust this folder
+```
+
+> **You:** We're done with blog. Close it.
+
+```
+dispatch  blog still has: old screenshots in README (put off), 1 open decision (image width). Stop it anyway?
+```
+
+It asks once more because something is still open, then stops it and takes it off the board.
 
 ## Why
 
@@ -97,22 +187,6 @@ Then tell the dispatch conversation:
 It finds the pane, sends the job with a header (`[dispatch · laptop · dispatch-home · 2026-01-05 14:05 UTC+0900 · #701909d3]`), keeps one `watch` running that tells it when any worker finishes or asks something, relays prompts, and answers with one line when the work is done. For the board, ask it to set up `dispatch/board.json` (example in [`examples/dispatch/`](examples/dispatch/)) and restart with `claude --continue`.
 
 The [guide](docs/guide.md) walks through this with every command and its output.
-
-## What you can say
-
-From a dispatch that runs every day (names made up). More, with the ledger lines each one leaves, in [Examples from real use](docs/examples.md).
-
-| You say | The dispatch |
-|---|---|
-| "Open a window in ~/code/blog and have it write a post." | opens a tmux window there, relays the folder-trust prompt, registers it and sends the job |
-| "Close blog." | lists what blog still has open, asks once more, then stops it |
-| "Have trainer and eval each make their table, then report merges both." | sends both at once, waits for both, hands the results on |
-| "Copy the code bundle from trainer to eval." (servers can't reach each other) | `scp` through its own machine and `docker cp`, checksums at both ends |
-| "1, 1, 1, 2" | answers a four-tab choice question, one number per tab |
-| "Deploy it. You handle it." | picks one-time approvals inside that job only, shows 🔵 Delegated, tells you each pick |
-| "From now on, clearing worker conversations is your call." | writes a standing delegation in `CLAUDE.md` and does it when a worker is long, idle and pushed |
-| "Where is everyone?" | one status table from each worker's live state, then only what you must decide |
-| "Have Codex review the code, read-only." | asks that worker's Claude; when the run ends, has it check each finding |
 
 ## How it works
 
@@ -237,4 +311,8 @@ claude plugin test skills/tmux-dispatch/board              # board logic (30 tes
 
 ## License
 
-[MIT](LICENSE). Keep the copyright notice, and please credit this repository with a link when you use or adapt it (see the note at the top).
+[MIT](LICENSE). Keep the copyright notice, and please credit this repository with a link when you use or adapt it (see the note below).
+
+> [!IMPORTANT]
+> **Using, copying or adapting this project? Please credit it.** It is MIT-licensed, so you may use, change and redistribute it. MIT requires keeping the copyright notice in [LICENSE](LICENSE); beyond that, I ask that anything built from this repository names it with a link, for example:
+> `Based on claude-tmux-dispatch (https://github.com/hyeok-jong/claude-tmux-dispatch)`
