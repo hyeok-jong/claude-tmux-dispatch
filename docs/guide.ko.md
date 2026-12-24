@@ -35,7 +35,7 @@ sequenceDiagram
   P-->>M: {"id","sent":true} (ask는 바로 돌아옴)
   C->>J: #id가 든 user 항목, 이어서 답
   Note over C: 훅이 일하는 중·질문·쉼과 차례 번호를 dispatch-state에 적음
-  loop watch, 20초마다
+  loop watch, 10~15초마다
     M->>P: board.json의 일꾼마다 status
   end
   opt 승인·선택 질문
@@ -62,7 +62,7 @@ sequenceDiagram
 | `board/web/server.py` | dispatch 기계, `127.0.0.1:8787` | 브라우저 현황판 |
 | `dispatch/`(또는 `docs/dispatch/`) | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것), `watch.pid`(돌고 있는 watch 하나) |
 
-일꾼 기계에는 `tmux`, Python 3.8 이상, 로그인된 Claude Code가 있어야 하고, `install.sh`를 한 번 돌립니다(`--no-board`면 충분). `scripts/state_hook.py`가 `~/.claude/settings.json` 훅에 들어가, 일꾼 자신의 Claude가 일하는 중·질문(질문 내용 포함)·쉼을 `~/.claude/dispatch-state/<창>.json`에 적고 `worker.py`는 화면을 짐작하지 않고 그것을 읽습니다. 차례와 질문 번호(`turn`·`done`·`ask`), 누가 시켰는지(`by`·`id`: `ask`가 남긴 `<창>.sent` 파일을 그 요청이 들어갈 때 훅이 가져감)도 적습니다. docker 안이면 컨테이너 안에서 돌립니다. 훅이 없는 창은 `unknown`(현황판 NO HOOK)입니다.
+일꾼 기계에는 `tmux`, Python 3.8 이상, 로그인된 Claude Code가 있어야 하고, `install.sh`를 한 번 돌립니다(`--no-board`면 충분). `scripts/state_hook.py`가 `~/.claude/settings.json` 훅에 들어가, 일꾼 자신의 Claude가 일하는 중·질문(질문 내용 포함)·쉼을 `~/.claude/dispatch-state/<창>.json`에 적고 `worker.py`는 화면을 짐작하지 않고 그것을 읽습니다. 차례와 질문 번호(`turn`·`done`·`ask`), 누가 시켰는지(`by`·`id`: `ask`가 남긴 `<창>.sent` 파일을 그 요청이 들어갈 때 훅이 가져감)도 적습니다. 사용량 한도나 API 오류로 끊긴 차례는 `Stop` 훅이 돌지 않아 `StopFailure` 훅이 적고, 그때 `status`는 `idle`에 `failed`(오류 글 그대로)를 붙입니다. docker 안이면 컨테이너 안에서 돌립니다. 훅이 없는 창은 `unknown`(현황판 NO HOOK)입니다.
 
 ### 메시지 보내기 (`ask`)
 
@@ -89,7 +89,7 @@ sequenceDiagram
 python3 worker.py watch ~/dispatch-home --timeout 86400     # dispatch가 백그라운드로 돌림
 ```
 
-20초마다 `dispatch/board.json`의 일꾼마다(ssh·docker 너머도) `status`를 보고, 첫 소식을 JSON 하나로 돌려줍니다: `event: "end"`(차례 끝. `by`는 `dispatch`(`ask`의 `id`와 함께)·`user`·`self`, 그리고 `summary`), `event: "menu"`(질문. `questions`), `event: "job"`(알렸던 Still running 작업이 멈춤), `event: "codex"`(일꾼이 띄운 Codex 작업이 끝남. 건마다 한 번, 두 번 확인하는 사이에 시작해 끝난 것도 알림). 답 글을 비교하지 않고 훅의 차례·질문 번호로 판단하므로 끝과 질문은 정확히 한 번씩 알립니다. 알린 것은 `dispatch/watch.json`에 남습니다. Claude 자신의 백그라운드 셸이 남아 있어도 차례가 끝나면 바로 알립니다(`bg`·`shells`가 붙음). 폴더마다 watch는 하나만 돕니다(`dispatch/watch.pid`, 두 번째는 `{"already": pid}`). 꺼져 있으면 Stop 훅 `watch_check.py`가 dispatch에게 다시 켜게 합니다. dispatch는 알림을 처리할 때마다 다시 켭니다.
+기계 시계의 눈금마다(ssh·docker 일꾼은 15초, 이 기계 일꾼은 기본 10초이고 현황판 `Local` 버튼으로 고른 간격) `dispatch/board.json`의 일꾼을 봅니다. 이 기계 칸은 가벼운 `peek`으로 훅 상태를 읽고, 바뀌었거나 15초 눈금이면 전체 `status`(ssh·docker 너머도)를 보고, 첫 소식을 JSON 하나로 돌려줍니다: `event: "end"`(차례 끝. `by`는 `dispatch`(`ask`의 `id`와 함께)·`user`·`self`, 그리고 `summary`), `event: "menu"`(질문. `questions`), `event: "job"`(알렸던 Still running 작업이 멈춤), `event: "codex"`(일꾼이 띄운 Codex 작업이 끝남. 건마다 한 번, 두 번 확인하는 사이에 시작해 끝난 것도 알림), `event: "lost"`(일꾼을 세 번 연속 읽지 못함: 창이 닫혔거나 SSH가 끊김). `failed`가 붙은 `end`는 사용량 한도나 API 오류로 끊긴 차례이고 끝난 답이 아닙니다. `late: true`가 붙은 `end`는 두 번 보는 사이에 끝난 여러 차례 가운데 앞의 것이고(답은 `wait --id`로 읽습니다), `again: true`는 Stop 훅이 첫 끝을 막은 뒤 같은 요청이 다시 끝난 것입니다. 답 글을 비교하지 않고 훅의 차례·질문 번호로 판단하므로 끝과 질문은 정확히 한 번씩 알립니다. 알린 것은 `dispatch/watch.json`에 남습니다. Claude 자신의 백그라운드 셸이 남아 있어도 차례가 끝나면 바로 알립니다(`bg`·`shells`가 붙음). 폴더마다 watch는 하나만 돕니다(`dispatch/watch.pid`, 두 번째는 `{"already": pid}`). 꺼져 있으면 Stop 훅 `watch_check.py`가 dispatch에게 다시 켜게 합니다. dispatch는 알림을 처리할 때마다 다시 켭니다.
 
 ### 답 읽기 (`wait`, 손으로)
 
@@ -141,7 +141,7 @@ python3 worker.py watch ~/dispatch-home --timeout 86400     # dispatch가 백그
 - 2026-12-18 03:00 · web · done(commit 06fc150): redirect_target fixed, test_app.py passes
 ```
 
-현황판(dispatch 대화의 Claude Code mod)은 `dispatch/board.json`의 일꾼마다 20초에 한 번 `worker.py status`를, 5분에 한 번 `board/assets/info.py`(기계, 프로젝트, 모델, `claude auth status`의 이메일과 요금제)를 돌리고, 장부를 5초마다 다시 읽습니다. 보여 주는 내용을 `dispatch/board-state.json`에 쓰고, 웹 현황판이 그 파일을 보여 줍니다. 모델은 부르지 않습니다.
+현황판(dispatch 대화의 Claude Code mod)은 `dispatch/board.json`의 일꾼을 `watch`와 같은 눈금(ssh·docker 일꾼은 15초, 이 기계 일꾼은 기본 10초이거나 `Local` 버튼으로 고르고 `board.json`의 `localEvery`에 적히는 간격)에 맞춰 보고, 5분에 한 번 `board/assets/info.py`(기계, 프로젝트, 모델, `claude auth status`의 이메일과 요금제)를 돌리고, 장부를 5초마다 다시 읽습니다. 보여 주는 내용을 `dispatch/board-state.json`에 쓰고, 웹 현황판이 그 파일을 보여 줍니다. 모델은 부르지 않습니다.
 
 계정 한도: 이 플러그인을 불러온 모든 대화는 Claude Code가 직접 재는 한도 값(`session.measure`)을 받아 `~/.claude/dispatch-usage`(`<5시간 %> <리셋> <주간 %> <리셋> <쓴 시각>`)에 씁니다. `worker.py status`가 일꾼 기계에서 그 파일을 읽습니다. 한도는 로그인 계정 단위라 홈 폴더마다 파일 하나면 맞습니다.
 
@@ -161,7 +161,7 @@ git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-disp
 
 ```
 skill:  /home/you/.claude/skills/tmux-dispatch -> /home/you/.claude-tmux-dispatch/skills/tmux-dispatch
-hook:   state hook added to /home/you/.claude/settings.json for 6 events (backup next to it)
+hook:   8 hook entries added to /home/you/.claude/settings.json (backup next to it)
 board:  added to CLAUDE_CODE_PLUGIN_DIRS in /home/you/.claude/settings.json (backup next to it)
 done. Open a new Claude Code session inside tmux and say: "dispatch this to the worker in pane web:0.0"
 ```
@@ -278,7 +278,7 @@ EOF
 tmux new -s dispatch 'claude'
 ```
 
-`dispatch/board.json`이 있으니 오른쪽에 현황판 칸이 뜨고, 20초 안에 두 일꾼을 읽습니다.
+`dispatch/board.json`이 있으니 오른쪽에 현황판 칸이 뜨고, 15초쯤 안에 두 일꾼을 읽습니다.
 
 ### 6. 첫 일 맡기기
 

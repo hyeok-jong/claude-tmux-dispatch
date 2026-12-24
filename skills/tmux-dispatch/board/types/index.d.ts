@@ -13,14 +13,17 @@ export type Row = {
   job?: { where: string; pid?: number; what: string; eta: string; alive: boolean | null }
   /** Claude idle while that job runs (or runs elsewhere): badge IDLE, Now labelled Running */
   running?: boolean
+  /** the turn did not finish (an API error such as a usage limit, Esc, a hook's refusal): Now labelled Stopped, not Done */
+  stopped?: boolean
   /** Claude idle with its own shells still running: "Shells 1 · 23 min · CPU 0%" (worker.py status shells) */
   shells?: string
   /** Codex runs this worker's Claude started (codex-plugin-cc job records) that still run */
   codex?: CodexRun[]
   /** its ended Codex runs, newest first (the last 5, and any of the last 30 min); the result text is in dispatch/codex/<id>.json, not here */
   codexLog?: CodexDone[]
-  /** Codex account limits (~/.codex/sessions rollout rate_limits): "30d" 2%; at = when Codex wrote it. The newest reading of the account, whichever machine has it (shareCodex) */
-  codexUsage?: { name: string; pct: number; reset?: number; at?: number }[]
+  /** Codex account limits as this worker's own machine or container last saw them (~/.codex/sessions rollout rate_limits), like
+   * Claude's usage never another card's: "30d" 2%; at = when Codex wrote it; acct = 8 hex of the account id's sha256, plan = plan_type */
+  codexUsage?: { name: string; pct: number; reset?: number; at?: number; acct?: string; plan?: string }[]
   /** on a question screen (state menu): the questions and options the worker's state hook saw (AskUserQuestion input) */
   questions?: Question[]
   checkedAt: number

@@ -67,15 +67,15 @@
   @media (prefers-reduced-motion: no-preference) { .working .state::before { animation: pulse 1.6s ease-in-out infinite; } }
   @keyframes pulse { 50% { opacity: .35; } }
 
-  .lines { display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 4px 8px; margin: 0; }
-  .lines dt { color: var(--ink-soft); font-size: 13px; line-height: 21px; white-space: nowrap; }
+  .lines { display: grid; grid-template-columns: max-content minmax(0, 1fr);  /* 48px was too narrow for `🔵 Delegated` and `└ Shells` */ gap: 4px 8px; margin: 0; }
+  .lines dt { color: var(--ink-soft); font-size: 13px; line-height: 21px; }
   /* the Now label's own color, apart from the badge */
   .codex { --t: #14b8a6; display: flex; gap: 10px; align-items: center; margin: 8px 0 0 16px; padding: 6px 10px; border: 1px solid var(--t); border-radius: var(--r-s); font-size: 13px; }
   .codex pre { margin: 0; color: var(--t); line-height: 1.05; font-size: 12px; }
   .codex b { color: var(--t); } .codex .cstate { color: var(--t); } .codex .ok { color: var(--finished); } .codex .bad { color: var(--waiting); }
   .clog { margin: 8px 0 0; font-size: 13px; } .clog > summary { color: #0f8f82; } .clog details { margin: 6px 0 0 12px; }
   .clog summary { width: auto; overflow-wrap: anywhere; } .clog .bad { color: var(--waiting); } .clog p { margin: 6px 0 0 12px; overflow-wrap: anywhere; }
-  .lines dt.l-working { color: var(--claude); } .lines dt.l-running { color: var(--accent); } .lines dt.l-done { color: var(--finished); }
+  .lines dt.l-working { color: var(--claude); } .lines dt.l-running { color: var(--accent); } .lines dt.l-done { color: var(--finished); } .lines dt.l-stopped { color: var(--waiting); }
   .lines dd { margin: 0; overflow: hidden; overflow-wrap: anywhere; }
   .lines .t { color: var(--ink-soft); font-variant-numeric: tabular-nums; margin-right: 8px; }
   .empty { color: var(--ink-soft); }
@@ -211,9 +211,9 @@ const el = (tag, attrs = {}, ...kids) => {
 function resetText(at) {
   if (!at) return ''
   const d = new Date(at * 1000), hm = d.toTimeString().slice(0, 5), left = at * 1000 - Date.now()
-  return left < 432e5 ? ` (${hm})` : left < 7 * 864e5 ? ` (${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${hm})` : ` (${d.getMonth() + 1}/${d.getDate()})`
+  return left < 432e5 ? ` (resets ${hm})` : left < 7 * 864e5 ? ` (resets ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getDay()]} ${hm})` : ` (resets ${d.getMonth() + 1}/${d.getDate()})`
 }
-// in a Codex box, beside its name: "30d 25% used · 75% left (1/20)" (register.tsx codexLeftText)
+// in a Codex box, beside its name: "30d 25% used · 75% left (resets 1/20)" (register.tsx codexLeftText)
 function codexLeftEl(u) {
   if (!u?.length) return null
   const x = u.reduce((a, b) => (b.pct > a.pct ? b : a))
@@ -283,7 +283,15 @@ const questionText = qs => qs.map((q, i) => [
 
 // a card's info rows, as the pane's chipRows: ⌂ machine; Claude model │ account │ version; its limits; Codex version │ limits
 const level = top => (top >= 90 ? 'used danger' : top >= 70 ? 'used warn' : 'used')  // the .used colors, as before
-function chipRows(at, i = {}, u, cu) {
+// a card's own Codex reading, like Claude's (register.tsx codexWho): "acct 1a2b · free", "last run 12/22 01:45" (local time)
+function codexWho(cu = [], names = {}) {
+  const x = cu[0]
+  if (!x) return { acct: '', last: '' }
+  const d = x.at ? new Date(x.at * 1000) : undefined
+  return { acct: [x.acct ? names[x.acct] ?? `acct ${x.acct.slice(0, 4)}` : '', x.plan ?? ''].filter(Boolean).join(' · '),
+           last: d ? `last run ${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}` : '' }
+}
+function chipRows(at, i = {}, u, cu, who = { acct: '', last: '' }) {
   const keep = l => l.filter(c => c.text)
   const usage = [u?.five != null ? `5h ${u.five}%${resetText(u.five_reset)}` : '', u?.week != null ? `Week ${u.week}%${resetText(u.week_reset)}` : ''].filter(Boolean).join(' · ')
   const rows = [{ label: '⌂', chips: keep([{ text: at.host }, { text: at.docker ? `docker ${at.docker}` : '' }, { text: at.project ?? '' }]) },
@@ -291,14 +299,17 @@ function chipRows(at, i = {}, u, cu) {
   if (usage) rows.push({ label: '', chips: [{ text: usage, level: level(Math.max(u?.five ?? 0, u?.week ?? 0)), title: 'Claude account limit used (5-hour, weekly)' }] })
   const cx = (cu ?? []).map(x => `${x.name} ${x.pct}%${resetText(x.reset)}`).join(' · ')
   if (i.codex || cx) rows.push({ label: 'Codex', chips: keep([{ text: i.codex ? `v${i.codex}` : '', title: 'Codex version' },
-    { text: cx, level: level(Math.max(0, ...(cu ?? []).map(x => x.pct))), title: 'Codex account limit used' }]) })
+    { text: who.acct, title: 'Codex account (hash of its id) and plan' },
+    { text: cx, level: level(Math.max(0, ...(cu ?? []).map(x => x.pct))), title: 'Codex account limit used' },
+    { text: who.last, title: "when this machine's last Codex run wrote this number" }]) })
   return rows
 }
 
-function card({ name, n, state, running, now, reply, questions, role, chips, lead, codex, codexLog, codexNotes, codexUsage, shells, dels }) {
+function card({ name, n, state, running, stopped, now, reply, questions, role, chips, lead, codex, codexLog, codexNotes, codexUsage, shells, dels }) {
   const [label, cls] = LOOK[state] ?? LOOK.error
-  // the badge is Claude's own state; the label adds its Still running job: Working · Running · Done
-  const lines = [[state === 'busy' ? 'Working' : running ? 'Running' : 'Done', now || el('span', { class: 'empty' }, 'Nothing yet')]]
+  // the badge is Claude's own state; the label adds its Still running job: Working · Running · Done;
+  // Stopped = the turn did not finish (a usage limit or API error, Esc, a hook's refusal: register.tsx nowLabel)
+  const lines = [[state === 'busy' ? 'Working' : stopped ? 'Stopped' : running ? 'Running' : 'Done', now || el('span', { class: 'empty' }, 'Nothing yet')]]
   if (shells) lines.push(['└ Shells', shells.replace(/^Shells /, '')])  // Claude's own shells left after its reply (register.tsx shellLine)
   // open delegations (register.tsx openDelegations): on its worker's card, or every card of its group; all of them on dispatch's
   for (const d of dels ?? []) lines.push(['🔵 Delegated', el('span', { class: 'deleg' }, `${name === 'dispatch' && d.who ? `(${d.who}) ` : ''}${d.what}${d.scope ? ` — ${d.scope}` : ''}`)])
@@ -344,9 +355,9 @@ function render() {
     const asked = lastOf(r.name, 'asked'), done = lastOf(r.name, 'done')
     const open = asked && (!done || entries.indexOf(asked) > entries.indexOf(done))
     const now = [open && asked.from && `${asked.from} →`, clean(r.activity)].filter(Boolean).join(' ')
-    return { name: r.name, n: r.n ?? i + 1, state, running: r.running, now, reply: r.reply, questions: r.questions, role: r.role, codex: r.codex, codexLog: r.codexLog,
+    return { name: r.name, n: r.n ?? i + 1, state, running: r.running, stopped: r.stopped, now, reply: r.reply, questions: r.questions, role: r.role, codex: r.codex, codexLog: r.codexLog,
       codexNotes: entries.filter(e => e.who === r.name && e.kind === 'note' && /^Codex/.test(e.text)).slice(-5).reverse(), codexUsage: r.codexUsage, shells: r.shells,
-      chips: chipRows({ host: w.host === 'local' ? 'this machine' : w.host, docker: w.docker, project: info[r.name]?.project ?? w.project }, info[r.name], r.usage, r.codexUsage),
+      chips: chipRows({ host: w.host === 'local' ? 'this machine' : w.host, docker: w.docker, project: info[r.name]?.project ?? w.project }, info[r.name], r.usage, r.codexUsage, codexWho(r.codexUsage, data.codexAccounts)),
       lead: leads.has(r.name), dels: (data.delegations ?? []).filter(d => d.workers.includes(r.name)) }
   })
   // dispatch's open decisions from the ledger, as the pane works them out (register.tsx openDecisions)
@@ -365,13 +376,17 @@ function render() {
     el('span', {}, el('b', {}, count('busy')), ' working'), el('span', {}, el('b', {}, count('menu')), ' need'),
     el('span', {}, el('b', {}, count('idle')), ' break'),
     ...(runs ? [el('span', {}, el('b', {}, runs), ' running')] : []),
-    ...(data.delegations?.length ? [el('span', { class: 'deleg' }, el('b', {}, data.delegations.length), ' delegated')] : []))
+    ...(data.delegations?.length ? [el('span', { class: 'deleg' }, el('b', {}, data.delegations.length), ' delegated')] : []),
+    // the pane's Local button (board.json localEvery): shown here, chosen there
+    ...(data.localEvery ? [el('span', {}, 'local every ', el('b', {}, `${data.localEvery}s`))] : []))
   const inGroup = new Set(groups.flatMap(g => g.workers))
   const blocks = [['', [self]], ...groups.map(g => [g.name, cards.filter(c => g.workers.includes(c.name))]),
     [groups.length ? 'Other' : '', cards.filter(c => !inGroup.has(c.name))]].filter(([, l]) => l.length)
   document.getElementById('groups').replaceChildren(...blocks.map(([name, list]) =>
     el('section', { class: 'group' }, name ? el('h2', {}, name) : null, list.map(card))))
 
+  // a log line has month and day only: this year's, or last year's when that day is still ahead (a December line in January)
+  const logDay = (mo, dd) => { const n = new Date(), t = new Date(n.getFullYear(), mo - 1, dd); return t - n > 864e5 ? new Date(n.getFullYear() - 1, mo - 1, dd) : t }
   let day = ''
   const log = []
   for (const e of [...entries].reverse().slice(0, 80)) {
@@ -379,7 +394,7 @@ function render() {
     if (d !== day) {
       day = d
       const [mo, dd] = d.split('-').map(Number)
-      log.push(el('div', { class: 'day' }, new Date(new Date().getFullYear(), mo - 1, dd).toLocaleDateString('en', { weekday: 'short', month: 'short', day: 'numeric' })))
+      log.push(el('div', { class: 'day' }, logDay(mo, dd).toLocaleDateString('en', { weekday: 'short', month: 'short', day: 'numeric' })))
     }
     log.push(el('div', { class: 'ev' }, el('span', { class: 't' }, e.time.slice(6)),
       el('span', { class: `k k-${kind}`, title: kind }, kind === 'done' ? '✓' : kind === 'asked' ? '→' : '·'),
@@ -400,8 +415,11 @@ function keepScroll(draw) {
 }
 
 async function load() {
-  try { data = await (await fetch('/api/state')).json(); keepScroll(render) }
-  catch { document.getElementById('checked').textContent = 'Server not reachable. Turn it on with the Web button in the pane.' }
+  try { data = await (await fetch('/api/state')).json() }
+  catch { document.getElementById('checked').textContent = 'Server not reachable. Turn it on with the Web button in the pane.'; return }
+  // the server answered: a state the page cannot draw (rows not a list) is not "not reachable"
+  try { keepScroll(render) }
+  catch (e) { document.getElementById('checked').textContent = `Cannot draw dispatch/board-state.json: ${e.message}` }
 }
 
 const root = document.documentElement

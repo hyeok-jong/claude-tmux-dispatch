@@ -4,8 +4,13 @@ The last line of each request is a command: SLEEP n · ASK k · ASKSUB k (a suba
 ASKM k (the first question is multi-select: digits toggle, Right moves on) · PERM · BG n (wakes itself with a task notice after n s) ·
 WAKESTOP n (wakes with a Stop only) · JOB n (a detached process with the session id) · TMUXJOB n (in a new tmux session,
 reported by a Still running line) · SHELL n (a background shell under Claude) · HOOKHELPER (a hook helper left at Stop) ·
-INNER (a claude -p inside fires a Stop) · QUOTE n (interrupt words quoted mid-turn, then n s more work) · COMPACT (a compaction summary) · /exit. Esc stops a turn without a Stop hook.
-FAKE_TAG: a word unique to the test run. FAKE_SWALLOW=1: the first Enter is swallowed (a slow remote pane)."""
+INNER (a claude -p inside fires a Stop) · ABSORB n (what is typed in the next n s is read into this turn, as Claude Code
+does with a queued message: its prompt hook fires, no turn of its own) · BLOCKED (another hook refuses the request: Claude Code's own entry, no turn, the text back in the box) ·
+LIMIT (a usage limit cuts the turn: Claude Code's own error entry and no Stop hook, as a real window left it) · LIMITHOOK (the same, and the
+StopFailure hook the docs name for it) · QUOTE n (interrupt words quoted mid-turn, then n s more work) · COMPACT (a compaction summary) · /exit. Esc stops a turn without a Stop hook.
+FAKE_TAG: a word unique to the test run. FAKE_SWALLOW=n: the first n Enters are swallowed (a slow remote pane).
+Ctrl-U takes the last line of the box, one line per press, as Claude Code's does (seen on 2.1.352).
+FAKE_SUGGEST=1: an empty box shows a dim suggestion, as Claude Code's does (`Try "fix lint errors"`)."""
 import datetime, json, os, re, select, subprocess, sys, termios, time, tty, uuid
 
 HOOK = os.environ["FAKE_HOOK"]
@@ -13,18 +18,18 @@ if "--inner" in sys.argv:  # a `claude -p` run inside the worker: its own hooks 
     subprocess.run([sys.executable, HOOK], input=json.dumps({"hook_event_name": "Stop", "session_id": "inner"}), text=True)
     sys.exit(0)
 sid = str(uuid.uuid4())
-proj = os.path.expanduser("~/.claude/projects/" + re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
+proj = os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude"), "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
 os.makedirs(proj, exist_ok=True)
 tr = os.path.join(proj, sid + ".jsonl")
 fd = sys.stdin.fileno()
 old = termios.tcgetattr(fd)
 tty.setcbreak(fd)
-swallow = os.environ.get("FAKE_SWALLOW") == "1"
+swallow = int(os.environ.get("FAKE_SWALLOW") or 0)
 wake = []  # (at, how)
 
 
 def hook(ev, **kw):
-    subprocess.run([sys.executable, HOOK], input=json.dumps({"hook_event_name": ev, "session_id": sid, "cwd": os.getcwd(), **kw}), text=True)
+    subprocess.run([sys.executable, HOOK], input=json.dumps({"hook_event_name": ev, "session_id": sid, "cwd": os.getcwd(), "transcript_path": tr, **kw}), text=True)
 
 
 def log(**e):
@@ -34,7 +39,10 @@ def log(**e):
 
 
 def box(text="", hint=""):
-    print("\n" + "─" * 40 + "\n❯ " + (hint or text.replace("\n", " ")) + "\n" + "─" * 40, flush=True)
+    if not (hint or text.strip()) and os.environ.get("FAKE_SUGGEST") in ("1", "colour"):  # also after a lone Enter: it does nothing there
+        # "colour": a colour of its own after the dim, as a themed Claude Code draws it
+        hint = ('\x1b[2m\x1b[38;5;244m' if os.environ.get("FAKE_SUGGEST") == "colour" else '\x1b[2m') + 'Try "fix lint errors"\x1b[0m'
+    print("\n" + "─" * 40 + "\n❯ " + (hint or text.replace("\r", "\n").rstrip("\n").replace("\n", "\n  ")) + "\n" + "─" * 40, flush=True)  # a line a row, as Claude Code draws it
 
 
 def getc(timeout=None):
@@ -112,14 +120,38 @@ def answers(qs):
 
 def turn(prompt):
     hook("UserPromptSubmit", prompt=prompt)
-    log(type="user", message={"role": "user", "content": prompt})
     w = (prompt.strip().splitlines() or [""])[-1].split()
     cmd, n = (w[0] if w else ""), (int(w[1]) if len(w) > 1 and w[1].isdigit() else 0)
+    if cmd == "BLOCKED":  # the state hook above ran beside the one that refused; this entry is all Claude Code 2.1.352 leaves
+        why = "another Claude Code window was opened in this project first: the request was not sent"
+        log(type="system", subtype="informational", content=f"UserPromptSubmit operation blocked by hook:\n{why}\nOriginal prompt: {prompt}",
+            promptSubmitEnding={"ending": {"kind": "blocked_by_hook", "reason": why}, "promptKept": False})
+        print(f"UserPromptSubmit operation blocked by hook:\n  {why}", flush=True)
+        box(prompt)
+        return prompt + " "
+    log(type="user", message={"role": "user", "content": prompt})
+    if cmd in ("LIMIT", "LIMITHOOK"):  # the entry Claude Code 2.1.352 left when a real window hit its limit, cut down; no Stop
+        words = "You've hit your usage limit · resets Dec 29 at 8am"
+        log(type="assistant", message={"id": str(uuid.uuid4()), "model": "<synthetic>", "role": "assistant", "stop_reason": "stop_sequence", "type": "message",
+                                       "content": [{"type": "text", "text": words}]},
+            apiError="usage_limit_reached", error="rate_limit", isApiErrorMessage=True, apiErrorStatus=429, apiErrorType="rate_limit_error")
+        print(words, flush=True)
+        if cmd == "LIMITHOOK":  # input as the hooks reference gives it; not seen on a real limit
+            hook("StopFailure", error="rate_limit", error_details="429 Too Many Requests", last_assistant_message=words)
+        return box()
     if cmd == "/exit":
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.exit(0)
     if cmd == "SLEEP" and not work(n):
         return interrupted()
+    if cmd == "ABSORB":
+        if not work(n):
+            return interrupted()
+        if queued:  # read into the running turn: the prompt hook fires mid-turn, and the reply below answers both
+            more = "".join(queued).replace("\x1b", "").strip()
+            queued.clear()
+            hook("UserPromptSubmit", prompt=more)
+            log(type="attachment", attachment={"type": "queued_command", "prompt": more})
     if cmd in ("ASK", "ASKSUB", "ASKM"):
         qs = [{"question": f"q{i}?", "header": f"h{i}", "options": [{"label": "A"}, {"label": "B"}]} for i in range(n or 1)]
         qs[0]["multiSelect"] = cmd == "ASKM"
@@ -192,15 +224,17 @@ while True:
     if c is None:
         if buf.endswith(("\r", "\n")):
             if swallow:
-                swallow = False
+                swallow -= 1
                 box(buf)
                 buf = buf.rstrip("\r\n") + " "
                 continue
             p, buf = buf.replace("\x1b", "").strip(), ""
             if p:
-                turn(p)
+                box()  # sent: the box empties, as Claude Code's does
+                buf = turn(p) or ""  # a refused request stays in the box
         continue
     if c.replace("\x1b", "").strip() == "" and "\x1b" in c:
         continue  # Esc at the prompt does nothing
-    buf += c.replace("\x15", "")  # C-u
+    for part in re.split("(\x15)", c):  # C-u: the last line goes, with the line break before it
+        buf = buf[:max(buf.rfind("\r"), buf.rfind("\n"), 0)] if part == "\x15" else buf + part
     box(buf)

@@ -26,7 +26,7 @@ The workers used below:
 
 > Open a window in ~/code/blog and have it write a post on binary search.
 
-- No pane is open in that folder, so the dispatch says in one line what it opens — `Opening tmux window blog in ~/code/blog (claude-sonnet-5-5)` — and opens it. On this machine it just says so; on another machine it asks first, since that spends that machine's account.
+- No pane is open in that folder, so the dispatch says in one line what it opens — `Opening tmux window blog in ~/code/blog (claude-sonnet-5-5, effort medium)` — and opens it. On this machine it just says so; on another machine it asks first, since that spends that machine's account.
 - A new folder shows "Do you trust this folder?". That is a question too: the dispatch shows it to you and types only your pick.
 - It adds `blog` to `workers.md` and `board.json`, checks `status` after ~10 s, sends the job and tells you how to look in: `tmux attach -t blog`.
 

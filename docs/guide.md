@@ -35,7 +35,7 @@ sequenceDiagram
   P-->>M: {"id","sent":true} (ask returns at once)
   C->>J: user entry with #id, then the reply
   Note over C: its hooks write busy / question / idle and turn numbers to dispatch-state
-  loop watch, every 20 s
+  loop watch, every 10-15 s
     M->>P: status for every worker in board.json
   end
   opt a permission or choice prompt
@@ -62,7 +62,7 @@ sequenceDiagram
 | `board/web/server.py` | on the dispatch machine, `127.0.0.1:8787` | the board in a browser |
 | `dispatch/` (or `docs/dispatch/`) | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `board-state.json` (board runtime), `watch.json` (what `watch` already reported), `watch.pid` (the one running watch) |
 
-Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.sh` run once (`--no-board` is enough). It adds `scripts/state_hook.py` to the hooks in `~/.claude/settings.json`: the worker's own Claude writes working, question (with the question itself) or idle to `~/.claude/dispatch-state/<pane>.json`, and `worker.py` reads that instead of guessing from the screen. It also counts turns and questions (`turn`, `done`, `ask`) and records who asked (`by`, `id`: `ask` leaves a `<pane>.sent` file with its id, which the hook takes when that prompt goes in). In docker, run it inside the container. A pane without the hook is `unknown` (NO HOOK on the board).
+Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.sh` run once (`--no-board` is enough). It adds `scripts/state_hook.py` to the hooks in `~/.claude/settings.json`: the worker's own Claude writes working, question (with the question itself) or idle to `~/.claude/dispatch-state/<pane>.json`, and `worker.py` reads that instead of guessing from the screen. It also counts turns and questions (`turn`, `done`, `ask`) and records who asked (`by`, `id`: `ask` leaves a `<pane>.sent` file with its id, which the hook takes when that prompt goes in). A turn cut by a usage limit or API error runs no `Stop` hook; the `StopFailure` hook records it, and `status` then says `idle` with `failed` (the error's words). In docker, run it inside the container. A pane without the hook is `unknown` (NO HOOK on the board).
 
 ### Sending a message (`ask`)
 
@@ -89,7 +89,7 @@ Worker machines need `tmux`, Python 3.8+, a logged-in Claude Code, and `install.
 python3 worker.py watch ~/dispatch-home --timeout 86400     # run in the background by the dispatch
 ```
 
-Every 20 s it runs `status` for each worker in `dispatch/board.json` (over ssh and docker too) and returns the first news as one JSON value: `event: "end"` (a turn ended; `by` = `dispatch` with the `id` from `ask`, `user` or `self`, plus the `summary`), `event: "menu"` (a question; `questions`), `event: "job"` (a Still running job it was told of has stopped) or `event: "codex"` (Codex runs the worker started have ended, each told once, even one that started and ended between two checks). It decides by the hook's turn and question numbers, not by comparing reply text, so each end and each question is told exactly once; `dispatch/watch.json` keeps what was told. A turn is told as soon as it ends even if Claude's own background shells are still running (it then carries `bg` and `shells`). Only one watch runs per folder (`dispatch/watch.pid`; a second returns `{"already": pid}`), and the Stop hook `watch_check.py` makes the dispatch start it again if it is off. The dispatch restarts it after handling each notice.
+On the machine clock's marks (every 15 s for ssh and docker workers; this machine's workers every 10 s by default, or the step chosen with the board's `Local` button) it looks at each worker in `dispatch/board.json`: a cheap `peek` of the hook state for this machine's panes, a full `status` when something changed or on the 15 s marks (over ssh and docker too) and returns the first news as one JSON value: `event: "end"` (a turn ended; `by` = `dispatch` with the `id` from `ask`, `user` or `self`, plus the `summary`), `event: "menu"` (a question; `questions`), `event: "job"` (a Still running job it was told of has stopped) or `event: "codex"` (Codex runs the worker started have ended, each told once, even one that started and ended between two checks) or `event: "lost"` (a worker could not be read three looks in a row: window closed, SSH down). An `end` with `failed` is a turn cut by a usage limit or API error: not a finished answer. An `end` with `late: true` is the earlier of several turns that ended between two looks (read its answer with `wait --id`), and one with `again: true` is the same request ending a second time after a Stop hook blocked the first end. It decides by the hook's turn and question numbers, not by comparing reply text, so each end and each question is told exactly once; `dispatch/watch.json` keeps what was told. A turn is told as soon as it ends even if Claude's own background shells are still running (it then carries `bg` and `shells`). Only one watch runs per folder (`dispatch/watch.pid`; a second returns `{"already": pid}`), and the Stop hook `watch_check.py` makes the dispatch start it again if it is off. The dispatch restarts it after handling each notice.
 
 ### Reading the reply (`wait`, by hand)
 
@@ -141,7 +141,7 @@ Each send and each result is one line in `dispatch/log.md`:
 - 2026-12-18 03:00 · web · done(commit 06fc150): redirect_target fixed, test_app.py passes
 ```
 
-The board (a Claude Code mod in the dispatch session) runs `worker.py status` for every worker in `dispatch/board.json` every 20 s, `board/assets/info.py` every 5 minutes (host, project, model, `claude auth status` email and plan), and re-reads the ledger every 5 s. It writes what it shows to `dispatch/board-state.json`, which the web board serves. It never calls a model.
+The board (a Claude Code mod in the dispatch session) looks at every worker in `dispatch/board.json` on the same marks as `watch` (15 s for ssh and docker workers; this machine's workers every 10 s, or the step chosen with the `Local` button, saved as `localEvery` in `board.json`), `board/assets/info.py` every 5 minutes (host, project, model, `claude auth status` email and plan), and re-reads the ledger every 5 s. It writes what it shows to `dispatch/board-state.json`, which the web board serves. It never calls a model.
 
 Account limits: every session that loads the board plugin listens to Claude Code's own rate-limit readings (`session.measure`) and writes `~/.claude/dispatch-usage` (`<5h %> <reset> <week %> <reset> <written>`). `worker.py status` reads that file on the worker's machine. Limits are per login, so one file per home directory is right.
 
@@ -161,7 +161,7 @@ git clone https://github.com/hyeok-jong/claude-tmux-dispatch ~/.claude-tmux-disp
 
 ```
 skill:  /home/you/.claude/skills/tmux-dispatch -> /home/you/.claude-tmux-dispatch/skills/tmux-dispatch
-hook:   state hook added to /home/you/.claude/settings.json for 6 events (backup next to it)
+hook:   8 hook entries added to /home/you/.claude/settings.json (backup next to it)
 board:  added to CLAUDE_CODE_PLUGIN_DIRS in /home/you/.claude/settings.json (backup next to it)
 done. Open a new Claude Code session inside tmux and say: "dispatch this to the worker in pane web:0.0"
 ```
@@ -278,7 +278,7 @@ EOF
 tmux new -s dispatch 'claude'
 ```
 
-Because `dispatch/board.json` exists, the board pane opens on the right. It reads both workers within 20 seconds.
+Because `dispatch/board.json` exists, the board pane opens on the right. It reads both workers within about 15 seconds.
 
 ### 6. Give it the first jobs
 
@@ -491,6 +491,8 @@ The badge shows Claude's own state, as the worker's state hook reports it:
 | **Need!** `?` | a question is up (the user has something to answer), or `stuck?` background shells |
 | **BREAK** ✓ | Claude is resting |
 | **OFFLINE** | `worker.py` could not reach the pane (SSH down, pane gone, not Claude) |
+
+The label before the Now line adds the job: Working, Running (a `Still running` job), Done, or **Stopped** (the turn did not finish: a usage limit or API error cut it, Esc stopped it, or a hook refused the request; Now shows why).
 
 ### Keys (when the pane has focus)
 

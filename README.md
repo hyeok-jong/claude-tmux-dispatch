@@ -102,7 +102,7 @@ Below it only what you must decide, here trainer's question with its options.
 > **You:** Open a window in ~/code/blog and have it write a post on binary search.
 
 ```
-dispatch  Opening tmux window blog in ~/code/blog (claude-sonnet-5-5). Look in with: tmux attach -t blog
+dispatch  Opening tmux window blog in ~/code/blog (claude-sonnet-5-5, effort medium). Look in with: tmux attach -t blog
 dispatch  blog asks "Do you trust this folder?": 1) No, exit  2) Yes, I trust this folder
 ```
 
@@ -112,7 +112,7 @@ dispatch  blog asks "Do you trust this folder?": 1) No, exit  2) Yes, I trust th
 dispatch  blog still has: old screenshots in README (put off), 1 open decision (image width). Stop it anyway?
 ```
 
-It asks once more because something is still open, then stops it and takes it off the board.
+A new window is opened with the model and the effort named: `medium` unless the job needs more, and then the dispatch recommends a higher one and asks first. When closing, it asks once more because something is still open, then stops it and takes it off the board.
 
 ## Why
 
@@ -135,7 +135,7 @@ You already keep many Claude Code sessions open: one per project, one on each GP
 - **Codex runs show up too.** When a worker's Claude hands a job to OpenAI Codex, its card gets a teal Codex box (Running → Done, with one line on what it did) and the board shows Codex's own limits; the dispatch hears when the run ends. The dispatch never drives Codex itself: it goes through that worker's Claude ([below](#codex-on-the-board)).
 - **Reads replies from transcripts, not the screen.** `worker.py` follows the worker's `~/.claude/projects/*.jsonl` and returns at the exact end of the turn, so replies are complete and never cut by line wrapping.
 - **Cheap on the dispatch.** Workers end with a 3-line `Summary:` and the dispatch reads only that; you read full replies on the board.
-- **A live board** next to the conversation (a Claude Code mod) and in the browser: each worker's state (WORKING · Need! · BREAK), what it is doing now, its model, account and 5-hour/weekly limit use, background shells and jobs, Codex runs, plus the ledger timeline. It never calls a model.
+- **A live board** next to the conversation (a Claude Code mod) and in the browser: each worker's state (WORKING · Need! · BREAK, and Stopped when a usage limit or API error cut a turn), what it is doing now, its model, account and 5-hour/weekly limit use, background shells and jobs, Codex runs, plus the ledger timeline. This machine's workers are looked at every 10 s (the pane's `Local` button picks 5, 10, 20 or 60), SSH and docker workers every 15 s. It never calls a model.
 
 | | tmux-dispatch | [bassimeledath/dispatch](https://github.com/bassimeledath/dispatch) | [claude-squad](https://github.com/smtg-ai/claude-squad) |
 |---|---|---|---|
@@ -157,7 +157,7 @@ Pick tmux-dispatch when your work is spread over machines and you want the sessi
 
 - [Claude Code](https://code.claude.com) on the dispatch machine and on each worker machine, logged in there.
 - `tmux` and Python 3.8+ wherever a worker runs (macOS or Linux). Workers must be started **inside tmux**.
-- On each worker machine, run `install.sh` too (`--no-board` is enough): it adds the state hook that tells the dispatch whether that Claude is working, asking or resting. A pane without it shows as `unknown` (NO HOOK on the board); the dispatch does not guess from the screen.
+- On each worker machine, run `install.sh` too (`--no-board` is enough): it adds the state hook that tells the dispatch whether that Claude is working, asking, resting, or was cut off by a usage limit. A pane without it shows as `unknown` (NO HOOK on the board); the dispatch does not guess from the screen.
 - For remote workers: SSH keys from the dispatch machine, ideally with connection reuse (`ControlMaster`, see the guide).
 - The board needs a Claude Code version with mods (`claude plugin test` works). Without it, everything else still works.
 
@@ -211,7 +211,7 @@ flowchart LR
   M -- "ssh … docker exec -i eval-box python3 -" --> W3
   M --> L
   L --> B
-  B -- "worker.py status, every 20 s" --> W1 & W2 & W3
+  B -- "worker.py status, every 10-15 s" --> W1 & W2 & W3
 ```
 
 <p align="center">
@@ -229,7 +229,7 @@ A worker's Claude can hand a review or a coding job to OpenAI Codex through the 
 
 - **A teal Codex box inside that worker's card**, one per run: a small Codex character (a prompt that keeps typing while it runs), `coding` or `review`, what it is on, and `Running · N min`; when it ends, a still `✓`, `Done · 19:40 · took 12 min` (or `Failed`, `Cancelled`, `Lost`) and one line on what it did. An ended box stays 30 minutes, or until you click `Close`; `Close all` clears that worker's ended boxes at once. The web board shows the same boxes.
 - **Codex history:** open a card for its last five runs; click one for Codex's full result.
-- **Codex limits** next to Claude's on the account line (`Codex 5h 23% (18:50) · Week 9% (Fri 17:00)`, with the time each limit resets), read from the newest `~/.codex/sessions` log on that machine, with the same colour levels. Machines on the same Codex account show the same, newest number, and each Codex box repeats what is used and left.
+- **Codex limits** next to Claude's on the account line (`Codex 5h 23% (resets 18:50) · Week 9% (resets Fri 17:00)`, with the time each limit resets), read from the newest `~/.codex/sessions` log on that machine, with the same colour levels. Like Claude's, each card shows only its own machine's reading, with its Codex account and plan and when that run was (`last run 12/22 01:45`); each Codex box repeats what is used and left.
 - **A notification when a Codex run ends:** `watch` returns `event: "codex"`, and the dispatch asks that worker's Claude to read the result (`/codex:result`), check the diff and tests, and carry on.
 
 The box has **no number key and no card of its own**: the dispatch cannot tell Codex what to do. It always goes through the worker's Claude, which called Codex as a tool in the same folder and session, and which checks the result before anything is committed.
@@ -280,7 +280,7 @@ Recorded with two throwaway demo projects; the account and its limits are made u
 install.sh                         link the skill, add the state hook, load the board
 skills/tmux-dispatch/
   SKILL.md                         what the dispatch Claude follows
-  references/targets.md            reaching local / SSH / docker workers, and the traps
+  references/                      parts of the skill the dispatch opens when needed: targets.md (reaching local / SSH / docker workers, the traps, opening windows), worker.md (exit codes, how state is known), board.md (the board in detail), transfer.md (files between workers)
   scripts/worker.py                status · screen · ask · wait · choose · esc · codex · stop · watch
   scripts/state_hook.py            the worker's state hook; watch_check.py: the dispatch's Stop hook
   scripts/test_worker.py           self-checks on real screens and transcripts

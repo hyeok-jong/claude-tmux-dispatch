@@ -20,6 +20,12 @@ trust = [" Security guide", "", " ❯ No, exit", "   Yes, I trust this folder", 
 o = po(echo + trust)
 assert len(o) == 2 and "No, exit" in o[0] and "Yes" in o[1], o     # real folder-trust screen: cursor at 1 space, options at 3
 assert po(echo + ["  plain text, no menu"]) == []
+# a reply that quotes such a screen is no question: the input box is drawn below it (an idle worker was read as menu)
+quoted = confirm + ["● That screen comes up when the account changes.", "─" * 40, "❯ ", "─" * 40, "  ⏵⏵ auto mode on"]
+assert po(quoted) == [], po(quoted)
+assert len(po(confirm + ["─" * 40])) == len(po(confirm)) > 0        # a rule under it alone is no input box: still a question
+o = po(quoted + trust)
+assert len(o) == 2 and "No, exit" in o[0], o                       # the real screen under a quoted one: the last hint counts
 print("ok")
 
 # wait --id: the reply is the turn after the message is read, not the turn running when it was queued
@@ -33,7 +39,7 @@ def run_wait(lines):
         f.write("\n".join(json.dumps(x) for x in lines) + "\n")
     def out(x, code=0): raise Done(x)
     w = {"glob": __import__("glob"), "os": os, "json": json, "time": __import__("time"), "out": out,
-         "projdir": lambda t: d, "hooked": lambda t: None, "state": lambda t: ("busy", []), "screen": lambda t, n: [], "brief": lambda x: {"summary": x}}
+         "projdir": lambda t, n=None: d, "noted": lambda t: {}, "hooked": lambda t: None, "state": lambda t: ("busy", []), "screen": lambda t, n: [], "brief": lambda x: {"summary": x}}
     exec(wsrc, w)
     try:
         w["wait"]("p", "abcd1234", 5, 0)
@@ -66,21 +72,75 @@ for line, want in [("78 2000 25 3000 900", {"five": 78, "five_reset": 2000.0, "w
 print("ok usage")
 
 # pending_input: a queued message leaves only the "Press up to edit queued messages" hint in the box
-psrc = src[src.index("def pending_input("):src.index("def paste(")]
+psrc = src[src.index("def pending_text("):src.index("def paste(")]
 rule = "─" * 40
-for box, want in [("❯ Press up to edit queued messages", False), ("❯ ", False), ("❯ [dispatch · x · #ab12] still here", True),
-                  ("\x1b[39m❯\xa0\x1b[2mcheck the training log for the final val_acc\x1b[0m", False),   # grey suggestion
-                  ("\x1b[39m❯\xa0still \x1b[1mtyped\x1b[0m here", True)]:
+for box, want in [("❯ Press up to edit queued messages", False), ("❯ ", False), ("❯ [dispatch · x · #ab12] still here", True)]:
     ns = {"re": re, "tm": lambda *a, box=box: "\n".join(["  ⎿  Queued · ctrl+x ctrl+s to send now", rule, box, rule, "  ⏵⏵ auto mode on"])}
     exec(psrc, ns)
     assert ns["pending_input"]("p") is want, (box, want)
 titled = "─" * 30 + " [dispatch · laptop · demo-master · 2026-01-05 02:35 UTC+0000 · #8ed43717] ( (Branch 2) ─"
 ns = {"re": re, "tm": lambda *a: "\n".join(["✻ Bloviating… (4m 57s)", rule, "cost", "$5.60", "last $0.39", "", titled, "❯ ", rule, "  ⏵⏵ auto mode on"])}
 exec(psrc, ns)
-assert ns["pending_input"]("p") is False                         # a titled rule above the box is a rule (real screen)
+assert ns["pending_input"]("p") is False                         # a titled rule above the box is a rule
+# dim text in the box is Claude's own hint, not unsent text (the codes are capture-pane -e of 2.1.352)
+grey, dim, off = "\x1b[38;5;244m", "\x1b[2m", "\x1b[0m"
+for box, want in [(f'\x1b[39m❯\xa0{dim}Try "refactor <filepath>"{off}', False),        # the placeholder of a new window
+                  (f"\x1b[39m❯\xa0{dim}Where were we?\n  second line{off}", False),            # a suggestion over two lines: dim stays on
+                  ("\x1b[39m❯\xa0[dispatch · x · #ab12] still here", True),
+                  ("\x1b[39m❯\xa0\x1b[38;2;2;2;2mtyped in a colour\x1b[39m", True),     # a colour's own numbers are not the dim attribute
+                  (f"\x1b[39m❯\xa0typed {dim}and a ghost ending{off}", True)]:
+    for line in (f"{grey}\x1b[49m{rule}", f"{dim}{rule}{off}"):                         # the rules count even if drawn dim
+        ns = {"re": re, "tm": lambda *a, box=box, line=line: "\n".join([line, box, line, "\x1b[39m  ⏵⏵ auto mode on"])}
+        exec(psrc, ns)
+        assert ns["pending_input"]("p") is want, (box, line, want)
+# clear_input: Ctrl-U takes one line per press and a tall box shows only its last lines under "↑ N more" (seen on 2.1.352),
+# so it presses until the box reads empty (one press left the rest, and "/exit" or the next request went in after it)
+left = [f"[dispatch · x · #ab12] line {i}" for i in range(60)]
+def tm_box(*a):
+    if a[0] == "send-keys":
+        del left[len(left) - min(len(left), a.count("C-u")):]
+        return ""
+    shown = left[-20:]
+    top = rule if len(left) <= 20 else "─── ↑ %d more " % (len(left) - 20) + rule
+    return "\n".join([top, *(["❯ " + shown[0]] + ["  " + l for l in shown[1:]] if shown else ["❯ "]), rule, "  ⏵⏵ auto mode on"])
+ns = {"re": re, "tm": tm_box, "time": types.SimpleNamespace(sleep=lambda x: None)}
+exec(psrc, ns)
+assert "line 40" in ns["pending_text"]("p") and "line 39" not in ns["pending_text"]("p")   # only what is on screen
+assert ns["clear_input"]("p") is True and left == [] and ns["pending_text"]("p") == ""
+presses = []
+ns = {"re": re, "time": types.SimpleNamespace(sleep=lambda x: None),   # text the presses take nothing from (a hint read as typed): given up at once
+      "tm": lambda *a: presses.append(a) if a[0] == "send-keys" else "\n".join([rule, '❯ Try "fix lint errors"', rule])}
+exec(psrc, ns)
+assert ns["clear_input"]("p") is False and len(presses) == 1, presses
 print("ok pending")
 
-# watch: what counts as news for the master — numbers from the worker's hook
+# probe: the pane's name goes into the SSH command quoted (unquoted, "a b:0.0; id" is two commands to the remote shell)
+import shlex
+calls = []
+pn = {"sys": __import__("sys"), "json": json, "shlex": shlex,
+      "subprocess": types.SimpleNamespace(run=lambda cmd, **kw: calls.append(cmd) or types.SimpleNamespace(stdout='{"state": "idle"}'))}
+exec(src[src.index("def probe("):src.index("def peek(")], pn)
+assert pn["probe"]({"host": "gpu", "pane": "a b:0.0; id"}, __file__) == {"state": "idle"}
+assert shlex.split(calls[-1][-1]) == ["python3", "-", "status", "a b:0.0; id"], calls[-1]
+assert calls[-1][-1].endswith("python3 - status 'a b:0.0; id'") and pn["probe"]({"host": "gpu", "pane": "demo:0.0"}, __file__) and calls[-1][-1] == "python3 - status demo:0.0"
+# the docker name and the host too: board.json's words reach a remote shell and ssh's own options
+pn["probe"]({"host": "-oProxyCommand=evil", "docker": "box; id", "pane": "w:0.0"}, __file__)
+assert calls[-1][-3:-1] == ["--", "-oProxyCommand=evil"] and shlex.split(calls[-1][-1])[:4] == ["docker", "exec", "-i", "box; id"], calls[-1]
+print("ok probe quoting")
+
+# must_be_claude: the program is Claude, not a command line that mentions it
+cc = {"re": re, "os": os}
+exec(src[src.index("def claude_cmd("):src.index("def must_be_claude(")], cc)
+for args, want in [("claude", True), ("claude --model claude-opus-5-5 --effort xhigh", True), ("/opt/homebrew/Caskroom/claude-code/2.1.352/claude", True),
+                   ("/home/u/.local/share/claude/versions/2.1.352 --resume", True), ("node /usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", True),
+                   ("/x/bin/python3 /t/scripts/fake_claude.py", True),
+                   ("claude.exe", True), ("claude-mem serve", False), ("/usr/local/bin/claude-monitor --watch", False),
+                   ("vim claude-notes.md", False), ("tail -f /home/u/.claude/x.log", False), ("-zsh", False), ("", False),
+                   ("python3 /home/u/.claude/skills/tmux-dispatch/scripts/worker.py watch /p", False), ("python3 -c import time; time.sleep(60) claude-notes.md", False)]:
+    assert cc["claude_cmd"](args) is want, (args, want)
+print("ok claude_cmd")
+
+# watch: what counts as news for master — numbers from the worker's hook
 fr = {"json": json, "time": __import__("time")}
 exec(src[src.index("def news("):src.index("def probe(")], fr)
 f = fr["news"]
@@ -98,7 +158,27 @@ assert m[0] == "menu" and f(m[1], {**idle, "state": "menu", "ask": 2})[0] is Non
 old = {"state": "idle", "reply": "old hook reply", "bg": 0}                   # a machine with an older hook: no numbers
 assert f(f(None, old)[1], {**old, "reply": "new reply"})[0] == "end"
 assert f(None, idle)[0] is None and f("idle:3:x", idle)[0] is None  # an old watch.json string: baseline again
-# Codex: every end once, also a run that started and ended between two looks
+# another conversation in the pane (the hook's "since" changed: a new window under the same name, /clear): the numbers seen are
+# dropped, so its end is told even when it has the number already seen
+b1 = f(None, {**idle, "since": 1})[1]
+assert f(b1, {**idle, "since": 2})[0] == "end"
+ev, k = f(b1, {**idle, "since": 2, "turn": 0, "done": 0, "ask": 0})
+assert ev is None and f(k, {**idle, "since": 2, "turn": 1, "done": 1, "ask": 0})[0] == "end"
+assert f(b1, {**idle, "since": 2, "state": "menu", "turn": 1, "done": 0, "ask": 1})[0] == "menu"
+assert f(base, {**idle, "turn": 0, "done": 0})[0] is None       # numbers went down without "since" (a hook before it): no end of nothing
+# several turns ended between two looks: each is told, the oldest first, from the hook's list of ends. Only the newest was
+# told, and a dispatch request's end was lost when the worker woke by itself right after it
+ends = [{"n": 3, "by": "user", "id": None}, {"n": 4, "by": "dispatch", "id": "aa"}, {"n": 5, "by": "dispatch", "id": "bb"}, {"n": 6, "by": "self", "id": None}]
+six = {**idle, "turn": 6, "done": 6, "by": "self", "ends": ends}
+ev, k4 = f(base, six)
+assert ev == "end" and k4["turn"] == 4, k4
+ev, k5 = f(k4, six)
+assert ev == "end" and k5["turn"] == 5, k5
+ev, k6 = f(k5, six)
+assert ev == "end" and k6["turn"] == 6 and f(k6, six)[0] is None, k6
+assert f(base, {**six, "ends": ends[-1:]})[1]["turn"] == 6      # an end the hook no longer lists (or a hook before the list): the newest only, as before
+assert f(base, {**six, "state": "busy", "turn": 7})[0] is None   # working again: told when it is idle, as before
+# Codex: every end once, also a run that started and ended between two looks 
 cxl = lambda *ids, at="2999-01-01T00:00:00Z": [{"id": i, "title": "t" + i, "ended": at} for i in ids]
 k = f(None, {**idle, "codex": [{"id": "a", "title": "ta"}], "codex_log": cxl("old")})[1]
 assert f(k, {**idle, "codex_log": cxl("old")})[0] is None          # a done run seen first is no news; "a" is in neither list for a moment: not ended
@@ -203,7 +283,7 @@ home = tempfile.mkdtemp()
 hk = {"os": os, "json": json, "glob": __import__("glob"), "datetime": _dt, "time": _t}
 HOOK = pathlib.Path(__file__).with_name("state_hook.py").read_text()
 def fire(ev, **kw):
-    env = dict(os.environ, HOME=home, TMUX_PANE="%7")
+    env = dict(os.environ, HOME=home, TMUX_PANE="%7"); env.pop("TMUX", None)  # run from a tmux server of its own, the file's name carries its tag
     subprocess.run([sys.executable, "-c", HOOK], input=json.dumps({"hook_event_name": ev, "session_id": "s1", **kw}),
                    text=True, env=env, check=True)
     return json.load(open(os.path.join(home, ".claude/dispatch-state/7.json")))
@@ -220,12 +300,52 @@ fire("Notification", notification_type="idle_prompt")                           
 assert json.load(open(os.path.join(home, ".claude/dispatch-state/7.json")))["state"] == "idle"
 env = dict(os.environ, HOME=home); env.pop("TMUX_PANE", None)
 subprocess.run([sys.executable, "-c", HOOK], input='{"hook_event_name":"Stop"}', text=True, env=env, check=True)  # no tmux: no-op
+# the hook lists who asked each of the last turns that ended, for watch
+home = tempfile.mkdtemp()
+for i in range(10):
+    fire("UserPromptSubmit", prompt="x"); st = fire("Stop")
+assert [x["n"] for x in st["ends"]] == list(range(3, 11)) and st["ends"][-1] == {"n": 10, "by": "user", "id": None}, st["ends"]
+assert "ends" not in fire("SessionStart", session_id="s2")       # another conversation in the pane: its numbers start again
+# a prompt that comes while a turn is open (queued, then read into the running turn): no Stop ever comes for the turn before
+# it, so that turn's by/id are listed with the next end
+fire("UserPromptSubmit", prompt="first"); fire("UserPromptSubmit", prompt="second, read into the first's turn")
+st = fire("Stop")
+assert [x["n"] for x in st["ends"]] == [1, 2] and "merged" not in st, st
+# a tmux server other than the usual one has files of its own: each numbers its panes from %0, and two servers wrote over
+# each other's. worker.py and the panel's info.py name the file as the hook does.
+sf = {"os": os, "zlib": __import__("zlib"), "STATE_DIR": os.path.join(home, ".claude/dispatch-state")}
+exec(src[src.index("def state_file("):src.index("def noted(")], sf)
+usual, other = "/tmp/tmux-%d/default" % os.getuid(), "/tmp/elsewhere/tmux-%d/default" % os.getuid()
+for sock in (usual, other):
+    env = dict(os.environ, HOME=home, TMUX_PANE="%7", TMUX=sock + ",1,0")
+    subprocess.run([sys.executable, "-c", HOOK], input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": sock}), text=True, env=env, check=True)
+    assert json.load(open(sf["state_file"]("%7", sock)))["sid"] == sock, sock
+assert sf["state_file"]("%7", usual).endswith("/7.json") and re.search(r"/7-[0-9a-f]{8}\.sent$", sf["state_file"]("%7", other, ".sent"))
+assert sf["state_file"]("%7", "") == sf["state_file"]("%7", usual)                 # a tmux too old to tell its socket: the plain name
+assert '"-%08x" % zlib.crc32(sock.encode())' in pathlib.Path(__file__).parent.joinpath("..", "board", "assets", "info.py").read_text()
+# install.sh puts the state hook on StopFailure too: a turn cut by a usage limit gets no Stop.
+# Only where install.sh sits three folders up (the repository)
+inst = pathlib.Path(__file__).resolve().parents[3] / "install.sh"
+assert not inst.exists() or re.search(r'\("StopFailure", None, "state_hook\.py"\)', inst.read_text(encoding="utf-8"))
+# a turn's Stop and a background subagent's tool hook at the same moment: both read "open" and the tool's "busy" landed on
+# the finished turn . One hook of a pane at a time now, from reading the file to writing it.
+env = dict(os.environ, HOME=home, TMUX_PANE="%9"); env.pop("TMUX", None)
+busy_again = 0
+for i in range(20):
+    subprocess.run([sys.executable, "-c", HOOK], input=json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s1"}), text=True, env=env, check=True)
+    ps = [subprocess.Popen([sys.executable, "-c", HOOK], stdin=subprocess.PIPE, text=True, env=env) for _ in range(2)]
+    _t.sleep(0.25)  # both wait for their input: fed together, they run at the same moment
+    for x, e in zip(ps, ({"hook_event_name": "PostToolUse", "tool_name": "Bash", "agent_id": "a1"}, {"hook_event_name": "Stop"})):
+        x.stdin.write(json.dumps({**e, "session_id": "s1"})); x.stdin.close()
+    assert not any(x.wait() for x in ps)
+    busy_again += json.load(open(os.path.join(home, ".claude/dispatch-state/9.json")))["state"] != "idle"
+assert busy_again == 0, f"{busy_again} of 20 finished turns read busy again"
 print("ok hook")
 
 # hooked(): Esc runs no hook, the transcript's interrupt line after the hook's time ends menu/busy (tested on a real pane)
 tr = tempfile.mkdtemp()
-ns2 = dict(hk, tm=lambda *x: "%7", projdir=lambda t: tr, STATE_DIR=os.path.join(home, ".claude/dispatch-state"))
-exec(src[src.index("def convo("):src.index("def plain_options")], ns2)
+ns2 = dict(hk, tm=lambda *x: "%7", projdir=lambda t, n=None: tr, STATE_DIR=os.path.join(home, ".claude/dispatch-state"), zlib=__import__("zlib"))
+exec(src[src.index("def state_file("):src.index("def plain_options")], ns2)
 fire("PreToolUse", tool_name="AskUserQuestion", tool_input={"questions": two})
 assert ns2["hooked"]("p")["state"] == "menu"
 at = json.load(open(os.path.join(home, ".claude/dispatch-state/7.json")))["at"]
@@ -262,8 +382,8 @@ with open(os.path.join(td, "s.jsonl"), "w") as f:
               {"type": "user", "message": {"content": "<command-name>/clear</command-name>\n            <command-message>clear</command-message>"}},
               {"type": "assistant", "message": {"id": "a", "content": [{"type": "text", "text": "done\n\nSummary:\nv36 built"}]}}]:
         f.write(_j.dumps(e, ensure_ascii=False) + "\n")
-dd["projdir"] = lambda t: td
-with open(os.path.join(td, "mine.jsonl"), "w") as f:  # two panes in one folder: the hook's session id picks the record, not the newest
+dd["projdir"] = lambda t, n=None: td; dd["noted"] = lambda t: {}
+with open(os.path.join(td, "mine.jsonl"), "w") as f:  # two panes in one folder : the hook's session id picks the record, not the newest
     f.write(_j.dumps({"type": "user", "message": {"content": "my task"}}) + "\n")
 os.utime(os.path.join(td, "mine.jsonl"), (1, 1))
 dd["hooked"] = lambda t: {"sid": "mine"}
@@ -275,3 +395,40 @@ dd["hooked"] = lambda t: None
 got = dd["doing"]("x")
 assert "by" not in got and got["task"] == "build v36", got   # who asked comes from the hook now
 print("ok doing compaction")
+
+# a long record is read line by line, not held whole in memory on every status
+import tracemalloc
+with open(os.path.join(td, "mine.jsonl"), "a") as f:   # the request at the top, 30 MB after it: the second pass reads from the start
+    for _ in range(30_000):
+        f.write(_j.dumps({"type": "system", "pad": "x" * 1000}) + "\n")
+dd["hooked"] = lambda t: {"sid": "mine"}
+tracemalloc.start()
+assert dd["doing"]("x")["task"] == "my task"
+peak = tracemalloc.get_traced_memory()[1]
+tracemalloc.stop()
+os.remove(os.path.join(td, "mine.jsonl"))
+assert peak < 10_000_000, peak
+print("ok doing long record")
+
+# picked_note: a ledger line with a wrong time is passed over (choose died after its key was pressed); a decided: line
+# naming another worker and not this one is not this question's
+pn = {"os": os, "json": _j, "re": re, "datetime": _dt}
+exec(src[src.index("PICKED_NOTE ="):src.index("def tm(")], pn)
+pd = _tf.mkdtemp(); os.makedirs(os.path.join(pd, "dispatch"))
+with open(os.path.join(pd, "dispatch", "board.json"), "w") as f:
+    _j.dump({"workers": [{"name": "w1", "pane": "p"}, {"name": "w2", "pane": "q"}]}, f)
+asked = _dt.datetime(2026, 12, 24, 10, 5, 30).timestamp()   # the ledger time is local
+def noted_(line):
+    with open(os.path.join(pd, "dispatch", "log.md"), "w", encoding="utf-8") as f:
+        f.write(line + "\n")
+    cwd = os.getcwd(); os.chdir(pd)
+    try:
+        return "note" in pn["picked_note"]("p", asked)
+    finally:
+        os.chdir(cwd)
+for line, want in [("- 2026-12-24 24:10 · dispatch · decided: approval → 1", True),
+                   ("- 2026-12-24 10:05 · dispatch · decided: approval → 1", False),
+                   ("- 2026-12-24 10:05 · dispatch · decided: w2 deploy → 1", True),
+                   ("- 2026-12-24 10:05 · dispatch · decided: w1 deploy, w2 later → 1", False)]:
+    assert noted_(line) is want, line
+print("ok picked_note")

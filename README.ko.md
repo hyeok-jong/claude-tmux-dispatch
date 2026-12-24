@@ -102,7 +102,7 @@ dispatch가 탭마다 번호 하나씩 그대로 넣습니다. 맞는 선택지�
 > **나:** ~/code/blog에 창 열어서 이진 탐색 글 하나 써 줘.
 
 ```
-dispatch  ~/code/blog에 tmux 창 blog를 엽니다 (claude-sonnet-5-5). 들여다보기: tmux attach -t blog
+dispatch  ~/code/blog에 tmux 창 blog를 엽니다 (claude-sonnet-5-5, effort medium). 들여다보기: tmux attach -t blog
 dispatch  blog가 "이 폴더를 믿나요?"를 묻습니다: 1) No, exit  2) Yes, I trust this folder
 ```
 
@@ -112,7 +112,7 @@ dispatch  blog가 "이 폴더를 믿나요?"를 묻습니다: 1) No, exit  2) Ye
 dispatch  blog에 남은 것: README 옛 스크린샷(미룸), 결정 대기 1개(그림 폭). 그래도 끌까요?
 ```
 
-남은 일이 있으면 한 번 더 묻고, 그 뒤에 끄고 현황판에서 뺍니다.
+새 창은 모델과 effort를 밝히고 엽니다. effort는 `medium`이 기본이고, 일이 더 높은 effort를 요구해 보이면 추천한 뒤 먼저 묻습니다. 끌 때는 남은 일이 있으면 한 번 더 묻고, 그 뒤에 끄고 현황판에서 뺍니다.
 
 ## 왜 만들었나
 
@@ -135,7 +135,7 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 - **Codex 작업도 보입니다.** 일꾼 Claude가 OpenAI Codex에 일을 맡기면 그 카드 안에 청록색 Codex 상자(Running → Done, 한 일 한 줄)가 뜨고, Codex 한도 사용량도 보이며, 끝나면 dispatch가 알림을 받습니다. dispatch는 Codex에 직접 시키지 않고 늘 그 일꾼 Claude를 거칩니다([아래](#현황판의-codex)).
 - **답은 화면이 아니라 기록 파일에서.** `worker.py`가 일꾼의 `~/.claude/projects/*.jsonl`을 따라가다 그 차례가 끝나는 순간 돌아오므로, 답이 잘리거나 줄바꿈에 깨지지 않습니다.
 - **지휘하는 쪽 토큰이 적게 듭니다.** 일꾼은 답 끝에 3줄 `Summary:`를 붙이고 dispatch는 그것만 읽습니다. 전문은 현황판에서 봅니다.
-- **실시간 현황판**(Claude Code mod)이 대화 옆 칸과 브라우저에 뜹니다. 일꾼마다 상태(WORKING · Need! · BREAK), 지금 하는 일, 모델, 계정, 5시간·주간 한도 사용량, 뒤에 남은 셸과 작업, Codex 작업, 장부 타임라인. 모델을 부르지 않습니다.
+- **실시간 현황판**(Claude Code mod)이 대화 옆 칸과 브라우저에 뜹니다. 일꾼마다 상태(WORKING · Need! · BREAK, 사용량 한도나 API 오류로 차례가 끊기면 Stopped), 지금 하는 일, 모델, 계정, 5시간·주간 한도 사용량, 뒤에 남은 셸과 작업, Codex 작업, 장부 타임라인. 이 기계의 일꾼은 10초마다(패널의 `Local` 버튼이 5·10·20·60초에서 고름), SSH·docker 일꾼은 15초마다 확인합니다. 모델을 부르지 않습니다.
 
 | | tmux-dispatch | [bassimeledath/dispatch](https://github.com/bassimeledath/dispatch) | [claude-squad](https://github.com/smtg-ai/claude-squad) |
 |---|---|---|---|
@@ -158,7 +158,7 @@ Claude Code 대화를 프로젝트마다, GPU 서버마다, 컨테이너 안에 
 
 - dispatch 기계와 각 일꾼 기계에 [Claude Code](https://code.claude.com), 그 기계에서 로그인돼 있을 것.
 - 일꾼이 도는 곳마다 `tmux`, Python 3.8 이상 (macOS·Linux). 일꾼은 **tmux 안에서** 켜야 합니다.
-- 일꾼 기계마다 `install.sh`도 한 번 돌립니다(`--no-board`면 충분). 그 Claude가 일하는 중인지·묻는 중인지·쉬는지 dispatch에 알려 주는 상태 훅이 들어갑니다. 훅이 없는 창은 `unknown`(현황판 NO HOOK)으로 보이고, dispatch는 화면으로 짐작하지 않습니다.
+- 일꾼 기계마다 `install.sh`도 한 번 돌립니다(`--no-board`면 충분). 그 Claude가 일하는 중인지·묻는 중인지·쉬는지·사용량 한도로 끊겼는지 dispatch에 알려 주는 상태 훅이 들어갑니다. 훅이 없는 창은 `unknown`(현황판 NO HOOK)으로 보이고, dispatch는 화면으로 짐작하지 않습니다.
 - 원격 일꾼: dispatch 기계에서 쓸 SSH 키, 가능하면 연결 재사용(`ControlMaster`, 가이드 참고).
 - 현황판은 mod를 지원하는 Claude Code가 필요합니다(`claude plugin test`가 되는 판). 없어도 나머지는 다 됩니다.
 
@@ -214,7 +214,7 @@ flowchart LR
   M -- "ssh … docker exec -i eval-box python3 -" --> W3
   M --> L
   L --> B
-  B -- "20초마다 worker.py status" --> W1 & W2 & W3
+  B -- "10~15초마다 worker.py status" --> W1 & W2 & W3
 ```
 
 <p align="center">
@@ -232,7 +232,7 @@ flowchart LR
 
 - **그 일꾼 카드 안의 청록색 Codex 상자**, 작업마다 하나: 작은 Codex 캐릭터(도는 동안 프롬프트가 계속 입력되는 글자 그림), `coding`·`review`, 무엇을 하는지, `Running · N min`. 끝나면 멈춘 `✓`와 `Done · 19:40 · took 12 min`(또는 `Failed`·`Cancelled`·`Lost`), 그리고 한 일 한 줄. 끝난 상자는 30분 남고 `Close`로 먼저 닫을 수 있습니다. `Close all`은 그 일꾼의 끝난 상자를 한 번에 닫습니다. 웹 현황판에도 같은 상자가 뜹니다.
 - **Codex 기록(`Codex history`):** 카드를 열면 최근 5건이 보이고, 건을 누르면 Codex 결과 전문이 펼쳐집니다.
-- **Codex 한도 사용량**이 계정 줄의 Claude 한도 옆에(`Codex 5h 23% (18:50) · Week 9% (Fri 17:00)`, 괄호는 한도가 풀리는 시각) 같은 색 기준으로 보입니다. 그 기계의 가장 최근 `~/.codex/sessions` 기록에서 읽습니다. 같은 Codex 계정을 쓰는 기계들은 가장 최근 값을 똑같이 보여 주고, Codex 상자마다 쓴 양과 남은 양이 함께 보입니다.
+- **Codex 한도 사용량**이 계정 줄의 Claude 한도 옆에(`Codex 5h 23% (resets 18:50) · Week 9% (resets Fri 17:00)`, 괄호는 한도가 풀리는 시각) 같은 색 기준으로 보입니다. 그 기계의 가장 최근 `~/.codex/sessions` 기록에서 읽습니다. Claude처럼 카드마다 자기 기계의 값만 보이고, Codex 계정·플랜과 그 기록이 쓰인 때(`last run 12/22 01:45`)가 붙으며, Codex 상자마다 쓴 양과 남은 양이 함께 보입니다.
 - **Codex가 끝나면 알림:** `watch`가 `event: "codex"`를 돌려주고, dispatch는 그 일꾼 Claude에게 결과를 읽고(`/codex:result`) diff와 시험을 확인한 뒤 이어 가라고 보냅니다.
 
 상자에는 **번호(바로가기 키)도 따로 된 카드도 없습니다.** dispatch는 Codex에 직접 시킬 수 없고, 늘 그 일꾼 Claude를 거칩니다. Codex는 그 Claude가 같은 폴더·같은 대화에서 부른 도구이고, 커밋 전에 결과를 확인하는 것도 그 Claude입니다.
@@ -283,7 +283,7 @@ flowchart LR
 install.sh                         스킬 연결, 상태 훅 넣기, 현황판 불러오기
 skills/tmux-dispatch/
   SKILL.md                         dispatch Claude가 따르는 규칙
-  references/targets.md            내 컴퓨터·SSH·docker 일꾼에 닿는 법과 함정
+  references/                      dispatch가 필요할 때만 여는 스킬의 나눈 글: targets.md(내 컴퓨터·SSH·docker 일꾼에 닿는 법, 함정, 새 창 열기), worker.md(종료 코드, 상태를 아는 법), board.md(현황판 자세히), transfer.md(일꾼 사이 파일)
   scripts/worker.py                status · screen · ask · wait · choose · esc · codex · stop · watch
   scripts/state_hook.py            일꾼의 상태 훅; watch_check.py: dispatch의 Stop 훅
   scripts/test_worker.py           실제 화면·기록으로 만든 자체 시험

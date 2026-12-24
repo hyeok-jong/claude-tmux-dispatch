@@ -1,5 +1,5 @@
 """python3 test_server.py — the web board's guards (Host, bad state file) and what it serves."""
-import json, os, re, sys, tempfile, threading, urllib.request
+import atexit, json, os, re, shutil, sys, tempfile, threading, urllib.request
 from http.server import ThreadingHTTPServer
 
 sys.dont_write_bytecode = True
@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import server
 
 folder = tempfile.mkdtemp()
+atexit.register(shutil.rmtree, folder, True)
 os.makedirs(os.path.join(folder, "dispatch"))
 state = os.path.join(folder, "dispatch", "board-state.json")
 open(state, "w").write("[1, 2]")  # not an object
@@ -26,6 +27,29 @@ def req(path, body=None, host=None):
 
 
 assert req("/api/state?t=1") == (200, {}), req("/api/state?t=1")
+
+# the panel's port check (register.tsx FREE_PORT), run as the Web button runs it: a port whose server answered a request and
+# closed is free again at once (a plain bind refused it for ~30 s: off-and-on opened another port),
+# a port something listens on is not — also a listener on 0.0.0.0, which a bind with SO_REUSEADDR alone does not see on a Mac
+import socket, subprocess
+probe = re.search(r"FREE_PORT = `(.*?)`", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "register.tsx"), encoding="utf-8").read(), re.S).group(1)
+free_port = lambda p: int(subprocess.run([sys.executable, "-c", probe.replace("${WEB_PORT}", str(p))], capture_output=True, text=True, timeout=20).stdout)
+used = ThreadingHTTPServer(("127.0.0.1", 0), server.handler(folder))
+threading.Thread(target=used.serve_forever, daemon=True).start()
+p = used.server_address[1]
+urllib.request.urlopen(f"http://127.0.0.1:{p}/api/state").read()
+assert free_port(p) != p, "a port its server still listens on was taken"
+used.shutdown(), used.server_close()
+assert free_port(p) == p, "a port just closed was read as in use"
+wild = socket.socket()
+wild.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+wild.bind(("0.0.0.0", 0)), wild.listen(1)
+assert free_port(wild.getsockname()[1]) != wild.getsockname()[1], "a port another program listens on (0.0.0.0) was taken"
+wild.close()
+held = socket.socket()
+held.bind(("127.0.0.1", 0))  # bound, not listening
+assert free_port(held.getsockname()[1]) != held.getsockname()[1], "a port another program holds was taken"
+held.close()
 assert req("/?x=1")[0] == 200
 assert req("/api/state", host=f"attacker.example:{port}")[0] == 403
 assert req("/api/confirm", {"name": "a", "sig": "x"})[0] == 501   # confirms are gone: no POST at all
@@ -35,7 +59,9 @@ row = {"name": "trainer", "n": 2, "state": "idle", "running": True, "activity": 
 open(state, "w").write(json.dumps({"rows": [row]}))
 assert req("/api/state")[1]["rows"] == [row]
 page = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "index.html")).read()
-assert "state === 'busy' ? 'Working' : running ? 'Running' : 'Done'" in page and "r.n ?? i + 1" in page
+assert "state === 'busy' ? 'Working' : stopped ? 'Stopped' : running ? 'Running' : 'Done'" in page and "r.n ?? i + 1" in page
+# a turn cut by a usage limit (or Esc, a hook) is not drawn as Done: the pane's "stopped" reaches the card
+assert "stopped: r.stopped" in page and "function card({ name, n, state, running, stopped," in page and ".l-stopped" in page
 assert ".lines dt.l-working { color: var(--claude); }" in page and "l-${k.toLowerCase()}" in page
 assert "idle: ['Break'" in page and "menu: ['Need!'" in page and "busy: ['Working'" in page   # Claude's badge: WORKING or BREAK
 # dispatch's open decisions come through board-state.json and the page shows them on the dispatch card
@@ -77,11 +103,25 @@ assert [req("/api/codex?id=" + i)[0] for i in ("task-2", "", "..%2Fboard-state",
 assert req("/api/codex?id=task-1", host=f"attacker.example:{port}")[0] == 403
 assert "codexLogBox(name, (codexLog ?? []).slice(0, 5), codexNotes ?? [])" in page and "codexLog: r.codexLog" in page
 # the picture option comes through board-state.json; the page draws what the pane draws
-open(state, "w").write(json.dumps({"rows": [], "icon": "motion"}))
+open(state, "w").write(json.dumps({"rows": [], "icon": "motion", "localEvery": 5}))
 assert req("/api/state")[1]["icon"] == "motion"
+# how often this machine's workers are checked: the page only shows what the pane's Local button chose
+assert req("/api/state")[1]["localEvery"] == 5 and "'local every ', el('b', {}, `${data.localEvery}s`)" in page
 assert "data.icon === 'none' ? null" in page and "data.icon === 'motion' ? motionEls(state, tick) : mascot(state, tick)" in page
 pane = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "hooks", "register.tsx")).read()
 arts = [re.findall(r"'([ ▀-▟()]*[▀-▟(][ ▀-▟()]*|    \) \)   )'", s[s.index("function motion("):s.index("\n}\n", s.index("function motion("))]) for s in (page, pane)]
 assert arts[0] == arts[1] and len(arts[0]) == 10, arts
+# a state the page cannot draw is told as that, not as "Server not reachable"
+load = page[page.index("async function load()"):page.index("const root = document.documentElement")]
+assert "json() }\n  catch { document.getElementById('checked').textContent = 'Server not reachable." in load and "try { keepScroll(render) }\n  catch (e)" in load and "Cannot draw dispatch/board-state.json" in load
+# the pane's port probe (register.tsx FREE_PORT): the usual port when free, another when a board already listens there
+import socket, subprocess
+probe = re.search(r"const FREE_PORT = `(.*?)`", pane, re.S).group(1)
+free = socket.socket(); free.bind(("127.0.0.1", 0)); spare = free.getsockname()[1]; free.close()
+got = [int(subprocess.run([sys.executable, "-c", probe.replace("${WEB_PORT}", str(x))], capture_output=True, text=True).stdout) for x in (port, spare)]
+assert got[0] not in (port, 0) and got[1] == spare, (got, port, spare)
+# the page's own fixes: label column as wide as its words; a log day that is still ahead is last year's
+assert "grid-template-columns: max-content minmax(0, 1fr)" in page and "48px minmax" not in page
+assert "logDay(mo, dd).toLocaleDateString" in page and "t - n > 864e5 ? new Date(n.getFullYear() - 1" in page
 srv.shutdown()
 print("ALL PASS")

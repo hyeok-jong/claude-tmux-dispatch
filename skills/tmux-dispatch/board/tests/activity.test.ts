@@ -86,6 +86,19 @@ test('Now: working shows what was asked, answered shows the reply Summary, a men
   expect(nowLine({ state: 'idle', screen: ['✻ Sautéed for 28s · done 1:37 AM'] })).toBe('✻ Sautéed for 28s · done 1:37 AM')
 })
 
+import { stopped, withBg as bgState } from '../hooks/register'
+
+test('a turn cut by a usage limit, Esc or a hook is Stopped with why, not Done with the reply before', async () => {
+  const mine = parseLog('- 2026-12-24 10:00 · w1 · asked: old job\n- 2026-12-24 11:00 · w1 · done(abc): old job finished\n- 2026-12-24 12:00 · w1 · asked: new job', ['w1'])
+  const limit = { state: 'idle', failed: "You've hit your usage limit · resets Dec 29 at 8am", task: 'new job', reply: '…\nSummary: finished the old job', bg: 1 }
+  expect(nowLine(limit, mine)).toBe("You've hit your usage limit · resets Dec 29 at 8am · new job")
+  expect([stopped(limit), nowLabel('idle', false, stopped(limit)), labelColor('Stopped')]).toEqual([true, 'Stopped', 'error'])
+  expect(bgState(limit).state).toBe('idle')   // its left-over shells do not turn it back to Working
+  expect(nowLine({ state: 'idle', interrupted: true, task: 'new job', reply: 'Summary: finished the old job' }, mine)).toBe('stopped with Esc · new job')
+  expect(nowLine({ state: 'idle', interrupted: true, blocked: 'another window was opened first', task: 'new job' }, mine)).toBe('blocked by a hook: another window was opened first · new job')
+  expect([stopped({}), nowLabel('idle', true, false), nowLabel('busy', false, true)]).toEqual([false, 'Running', 'Working'])
+})
+
 test('a reply ending in ? is not read as a question', async () => {
   expect(nowLine({ state: 'idle', task: 'fix bug', reply: 'Fixed.\n\nRelease 0.14.67-beta?' })).toBe('done · fix bug')   // a reply ending in ? is no question
 })
@@ -142,7 +155,7 @@ test('a ledger line goes to the worker with that exact name before one sharing i
   expect(parseLog('- 2026-01-05 03:11 · lab-eval · note: carries on', ['lab-train', 'lab-eval'])[0]?.who).toBe('lab-eval')
 })
 test('cells counts Hangul as two terminal columns', () => {
-  expect(cells('Now 학습')).toBe(8)
+  expect(cells('Now 学習')).toBe(8)
 })
 
 import { jobLine, running } from '../hooks/register'
@@ -239,18 +252,18 @@ test('an ended Codex box stays 30 min unless closed, and its line is cut to a kn
   expect(codexShown([run('other', '19:45:00')], shut, now).length).toBe(1)
   expect(codexDone(run('a', '19:40:00'))).toBe('Done · 19:40 · took 12 min')
   expect(codexDone(run('a', '19:28:20', 'failed'))).toBe('Failed · 19:28 · took <1 min')
-  const lines = foldCells('화면 fix and one more test added', 12, 2)
+  const lines = foldCells('画面 fix and one more test added', 12, 2)
   expect(lines.length).toBe(2); expect(lines.every(l => wide(l) <= 12)).toBe(true); expect(lines[1]!.endsWith('…')).toBe(true)
   expect(foldCells('short', 12)).toEqual(['short'])
 })
 import { resetText, usageText as limits } from '../hooks/register'
 test('limits show when they reset, local time; no value, no parentheses', async () => {
   const now = Date.parse('2026-01-05T18:43:00'), at = (s: string) => Date.parse(s) / 1000
-  expect(limits({ five: 87, five_reset: at('2026-01-05T18:50:00'), week: 37, week_reset: at('2026-01-09T17:00:00') }, now)).toBe('5h 87% (18:50) · Week 37% (Fri 17:00)')
-  expect(codexUsageText([{ name: '30d', pct: 17, reset: at('2026-02-04T09:05:00') }], now)).toBe('Codex 30d 17% (2/4)')
+  expect(limits({ five: 87, five_reset: at('2026-01-05T18:50:00'), week: 37, week_reset: at('2026-01-09T17:00:00') }, now)).toBe('5h 87% (resets 18:50) · Week 37% (resets Fri 17:00)')
+  expect(codexUsageText([{ name: '30d', pct: 17, reset: at('2026-02-04T09:05:00') }], now)).toBe('Codex 30d 17% (resets 2/4)')
   expect(limits({ five: 87, week: 37 }, now)).toBe('5h 87% · Week 37%')
-  expect(resetText(at('2026-01-06T00:10:00'), now)).toBe(' (00:10)')       // the 5-hour window past midnight
-  expect(resetText(at('2026-01-06T17:00:00'), now)).toBe(' (Tue 17:00)')    // tomorrow: the day too
+  expect(resetText(at('2026-01-06T00:10:00'), now)).toBe(' (resets 00:10)')       // the 5-hour window past midnight
+  expect(resetText(at('2026-01-06T17:00:00'), now)).toBe(' (resets Tue 17:00)')    // tomorrow: the day too
 })
 import { codexLogLine, codexNotes } from '../hooks/register'
 test('an opened card lists ended Codex runs and dispatch\'s ledger lines on them', async () => {
@@ -276,18 +289,16 @@ test('Claude\'s own shells left after its reply: one line with count, oldest age
   expect(shellLine([])).toBe('')
 })
 
-import { codexLeftText, shareCodex } from '../hooks/register'
-test('one Codex account shows one number on every card, used and left in the box', async () => {
-  const row = (name: string, codexUsage?: { name: string; pct: number; reset?: number; at?: number }[]) => ({ name, role: '', state: 'idle', activity: '', checkedAt: 0, codexUsage }) as never
-  const pct = (list: { codexUsage?: { pct: number }[] }[]) => list.map(r => r.codexUsage?.map(u => u.pct))
-  const u = (p: number, at?: number, reset = 1_800_378_311, name = '30d') => [{ name, pct: p, reset, at }]
-  const list = [row('mac', u(17, 100)), row('gpu', u(20, 200)), row('far', u(25, 300)), row('none')]
-  expect(pct(shareCodex(list))).toEqual([[25], [25], [25], undefined])
-  expect(pct(shareCodex(list.slice(0, 2), shareCodex(list)))).toEqual([[25], [25]])                        // the newest machine dropped out
-  expect(pct(shareCodex([row('a', u(20, 300)), row('b', u(25))]))).toEqual([[25], [25]])                   // a time is missing: the highest
-  expect(pct(shareCodex([row('a', u(17, 1)), row('b', u(90, 2, 1_800_400_000)), row('c', u(60, 3, 1_800_378_311, 'Week'))]))).toEqual([[17], [90], [60]]) // other account, other window
-  const now = Date.parse('2026-12-21T20:50:00+09:00')
-  expect(codexLeftText(u(25), now)).toBe('30d 25% used · 75% left (1/20)')
+import { codexLeftText, codexWho } from '../hooks/register'
+test("each card shows its own Codex reading, like Claude's, with its account and when Codex wrote it", () => {
+  const wrote = Date.parse('2026-12-21T20:33:00') / 1000   // local time, whatever the machine zone
+  const u = (pct: number, at?: number, acct?: string) => [{ name: '30d', pct, reset: Date.parse('2027-01-20T09:05:00') / 1000, at, acct, plan: 'free' }]
+  expect(codexWho(u(20, wrote, '1a2b3c4d'))).toEqual({ acct: 'acct 1a2b · free', last: 'last run 12/21 20:33' })
+  expect(codexWho(u(20, wrote, '1a2b3c4d'), { '1a2b3c4d': 'main' }).acct).toBe('main · free')
+  expect(codexWho(u(20))).toEqual({ acct: 'free', last: '' })
+  expect(codexWho([])).toEqual({ acct: '', last: '' })
+  const now = Date.parse('2026-12-21T20:50:00')
+  expect(codexLeftText(u(25), now)).toBe('30d 25% used · 75% left (resets 1/20)')
   expect(codexLeftText([{ name: '5h', pct: 100 }, { name: 'Week', pct: 9 }])).toBe('5h 100% used · 0% left')
   expect(codexLeftText([])).toBe('')
 })
@@ -388,14 +399,28 @@ test('the fast look takes a full status only of panes whose hook state changed (
   expect(changedPanes(first.sigs, { 'a:0.0': null, 'b:0.0': ['busy', 5, 4, 0], 'c:0.0': ['idle', 1, 1, 0] }).changed).toEqual(['a:0.0', 'c:0.0'])
 })
 
-import { untilMark, fullMark, openDelegations, delegationLine } from '../hooks/register'
-test('looks fall on the machine clock\'s 10 s marks; every other mark is a full look', () => {
+import { untilMark, looksDue, localEvery, withLocalEvery, openDelegations, delegationLine } from '../hooks/register'
+test('looks fall on the machine clock\'s marks: far workers every 15 s, this machine\'s on the chosen step', () => {
   const at = (s: string) => Date.parse(`2026-12-22T14:${s}Z`)
-  expect(untilMark(at('00:03.250'))).toBe(6750)        // from :03.25 to :10, whenever the pane was opened
-  expect(untilMark(at('00:10.020'))).toBe(9980)
-  expect(fullMark(at('00:00.020'))).toBe(true)         // :00 :20 :40 read every worker (SSH and docker too)
-  expect(fullMark(at('00:10.020'))).toBe(false)        // :10 :30 :50 only this machine's panes, read at once
-  expect(fullMark(at('00:20.020'))).toBe(true)
+  expect(untilMark(at('00:03.250'), 10_000)).toBe(6750)  // from :03.25 to :10, whenever the pane was opened
+  expect(untilMark(at('00:10.020'), 15_000)).toBe(4980)  // and to :15 for the far ones
+  const due = (from: string, to: string, local: number) => looksDue(at(to), at(from), local * 1000)
+  expect(looksDue(at('00:03.000'), undefined, 10_000)).toEqual({ fast: true, near: true, far: true })    // the first look: all
+  // 10 s (the default): :10 only the hooks' state of this machine's panes, :15 a full status of all
+  expect(due('00:00.020', '00:10.020', 10)).toEqual({ fast: true, near: false, far: false })
+  expect(due('00:10.020', '00:15.020', 10)).toEqual({ fast: false, near: true, far: true })
+  expect(due('00:15.020', '00:20.020', 10)).toEqual({ fast: true, near: false, far: false })
+  expect(due('00:20.020', '00:30.020', 10)).toEqual({ fast: true, near: true, far: true })
+  // 5 s: the same full looks, the light one twice as often
+  expect(due('00:00.020', '00:05.020', 5)).toEqual({ fast: true, near: false, far: false })
+  expect(due('00:10.020', '00:15.020', 5)).toEqual({ fast: true, near: true, far: true })
+  // 20 s, 60 s: this machine's workers only on their own marks (a full status), the far ones still every 15 s
+  expect(due('00:00.020', '00:15.020', 20)).toEqual({ fast: false, near: false, far: true })
+  expect(due('00:15.020', '00:20.020', 20)).toEqual({ fast: true, near: true, far: false })
+  expect(due('00:45.020', '01:00.020', 60)).toEqual({ fast: true, near: true, far: true })
+  expect(due('00:30.020', '00:45.020', 60)).toEqual({ fast: false, near: false, far: true })
+  // board.json "localEvery": a number of seconds, else 10 (worker.py local_every reads the same)
+  expect([{}, { localEvery: 5 }, { localEvery: '20' }, { localEvery: 0 }, { localEvery: 'x' }, { localEvery: true }, undefined].map(localEvery)).toEqual([10, 5, 20, 10, 10, 10, 10])
 })
 
 test('an open delegation shows on its worker\'s card, a group\'s on every card of the group, a nameless one on dispatch only', () => {
@@ -499,6 +524,11 @@ test('the info line: ⌂ / Claude model │ account │ version / its limits / C
   expect(chipLines(a[1]!.chips, 74)).toHaveLength(1)
   const narrow = chipLines(a[1]!.chips, 7 + 'Opus 5.5 │ e@x · Max'.length)
   expect(narrow.map(l => l.map(c => c.text))).toEqual([['Opus 5.5', 'e@x · Max'], ['v2.1.355']])  // whole pieces move down
+  // limits: one piece per window, so a narrow card never splits "Week 23% (resets …)"
+  const w = chipRows({ host: 'h' }, { codex: '1' }, { five: 24, five_reset: 1, week: 23, week_reset: 2 }, [{ name: '5h', pct: 1 }, { name: 'Week', pct: 2 }], false, 0)
+  expect(w[2]!.chips.map(c => c.text)).toEqual(['5h 24% (resets 09:00)', 'Week 23% (resets 09:00)'])
+  expect(w[3]!.chips.map(c => c.text)).toEqual(['v1', '5h 1%', 'Week 2%'])
+  expect(chipLines(w[2]!.chips, 7 + 30).map(l => l.map(c => c.text))).toEqual([['5h 24% (resets 09:00)'], ['Week 23% (resets 09:00)']])
 })
 
 test('the pane draws the versions in the card info rows, pieces split by a faint bar', async ($, on) => {
@@ -524,4 +554,149 @@ test('the pane draws the versions in the card info rows, pieces split by a faint
   expect(await ui.find({ type: 'Text', text: /^Codex/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^ │ $/ })).toBeDefined()
   await ui.unmount()
+})
+
+test('board.json written after the session started: the pane opens at the next look, once', async ($, on) => {
+  mock.store(on)
+  const clock = mock.clock(on)
+  let there = false
+  let opened = 0
+  const board = { worker: '/w.py', workers: [{ name: 'w1', host: 'local', pane: 'w1:0.0' }] }
+  const status = JSON.stringify({ state: 'idle', screen: ['❯'], reply: '', job: {} })
+  on('process.run', () => ({ value: { exitCode: 0, stdout: status, stderr: '' } }) as never)
+  on('fs.exists', ($, e) => ({ value: there && e.path.endsWith('/dispatch/board.json') }) as never)
+  on('fs.read', ($, e) => (e.path.endsWith('/log.md') ? { value: '' } : e.path.endsWith('board.json') ? { value: JSON.stringify(board) }
+    : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never)
+  on('fs.write', () => ({ value: undefined }) as never)
+  on('fs.list', () => ({ value: [] }) as never)
+  on('ui.open', () => (opened++, { value: { isPlaced: true } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }) as never)
+  await $.session.start({ cwd: '/m', surface: null } as never)
+  await clock.advance(41_000)
+  expect(opened).toBe(0)
+  there = true
+  await clock.advance(21_000)
+  expect(opened).toBe(1)
+  await clock.advance(61_000)
+  expect(opened).toBe(1)
+})
+
+// ---- what the pane sends out and writes down ----
+import { webLog, sq } from '../hooks/register'
+type Sent = { runs: string[][]; spawns: string[][]; boards: string[]; state: () => { log: Entry[]; localEvery?: number } }
+/** a dispatch folder /m with one worker; files: what fs.read answers by path ending (read again on every look) */
+async function boardOf($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], worker: object, files: Record<string, () => string>, port = ''): Promise<Sent & { clock: ReturnType<typeof mock.clock> }> {
+  mock.store(on)
+  const clock = mock.clock(on)
+  const runs: string[][] = [], spawns: string[][] = [], boards: string[] = []
+  let written = '{}'
+  const status = JSON.stringify({ state: 'idle', screen: ['❯'], reply: '', job: {} })
+  on('process.run', ($, e) => (runs.push((e as { argv: string[] }).argv), { value: { exitCode: 0, stdout: (e as { argv: string[] }).argv[1] === '-c' ? port : status, stderr: '' } }) as never)
+  on('process.spawn', async function* ($, e) { spawns.push((e as { argv: string[] }).argv); return { value: { code: 0, signal: null } } as never } as never)
+  on('fs.exists', ($, e) => ({ value: e.path.endsWith('/dispatch/board.json') }) as never)
+  on('fs.read', ($, e) => { const k = Object.keys(files).find(x => e.path.endsWith(x)); return (k ? { value: files[k]!() } : e.path.endsWith('board.json') ? { value: JSON.stringify({ worker: '/w.py', workers: [worker] }) } : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never })
+  on('fs.write', ($, e) => { const w = e as { path: string; text: string }; if (w.path.endsWith('board-state.json')) written = w.text; else if (w.path.endsWith('/dispatch/board.json')) boards.push(w.text); return { value: undefined } as never })
+  on('fs.list', () => ({ value: [] }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.status', () => ({ value: undefined }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('command.register', () => ({ value: undefined }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }) as never)
+  await $.session.start({ cwd: '/m', surface: null } as never)
+  await clock.advance(21_000)
+  return { clock, runs, spawns, boards, state: () => JSON.parse(written) }
+}
+
+test('a remote worker\'s pane name goes into the SSH command quoted (unquoted, "a b:0.0; id" is two commands to the remote shell)', async ($, on) => {
+  const { runs } = await boardOf($, on, { name: 'w1', host: 'gpu', pane: 'a b:0.0; id' }, { '/log.md': () => '' })
+  const remote = runs.filter(a => a[0] === 'ssh').map(a => a.at(-1))
+  expect(remote).toContain("python3 - status 'a b:0.0; id'")
+  expect(remote).toContain("python3 - 'a b:0.0; id'")
+  expect(remote.filter(c => !c!.includes("'a b:0.0; id'"))).toEqual([])
+  expect(sq("it's")).toBe("'it'\\''s'")
+})
+
+test('a remote worker\'s docker name is quoted and its host comes after "--" (unquoted, "box; id" is two commands to the remote shell, and a host "-oProxyCommand=…" was an ssh option)', async ($, on) => {
+  const { runs } = await boardOf($, on, { name: 'w1', host: '-oProxyCommand=x', docker: 'box; id', pane: 'w1:0.0' }, { '/log.md': () => '' })
+  const ssh = runs.filter(a => a[0] === 'ssh')
+  expect(ssh.length > 0).toBe(true)
+  expect(ssh.filter(a => a.at(-3) !== '--' || a.at(-2) !== '-oProxyCommand=x')).toEqual([])
+  expect(ssh.filter(a => !a.at(-1)!.startsWith("docker exec -i 'box; id' python3 - "))).toEqual([])
+})
+
+test('the Web button takes a free port when 8787 is taken, and opens that one', async ($, on) => {
+  const { clock, runs, spawns } = await boardOf($, on, { name: 'w1', host: 'local', pane: 'w1:0.0' }, { '/log.md': () => '' }, '50123\n')
+  const ui = await $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'Pane', requestId: 'dispatch-board',
+    props: { bodyColumns: 100, maxRows: 100, scroll: { offset: 0, bodyRows: 100 }, view: {} } } as never)
+  await ui.press({ key: 'web' })
+  await clock.advance(1000)
+  expect(spawns.map(a => a.slice(-2))).toEqual([['--port', '50123']])
+  expect(runs.filter(a => a[0] === 'open')).toEqual([['open', 'http://127.0.0.1:50123']])
+  await ui.unmount()
+})
+
+test('the Local button: this machine\'s workers are checked as often as chosen, the choice is in board.json, far workers every 15 s', async ($, on) => {
+  const board = { worker: '/w.py', workers: [{ name: 'here', host: 'local', pane: 'here:0.0' }, { name: 'far', host: 'gpu', pane: 'far:0.0' }] }
+  let wrote: string[] = []   // what the pane wrote to board.json: read back as the file
+  const { clock, runs, state, boards } = await boardOf($, on, {}, { '/log.md': () => '', 'board.json': () => wrote.at(-1) ?? JSON.stringify(board) })
+  wrote = boards
+  const looks = (from: number) => runs.slice(from).map(a => (a[0] === 'ssh' ? `far ${a.at(-1)!.split(' ')[2]}` : a.slice(2, 3).join(''))).filter(k => /status|peek/.test(k))
+  expect(state().localEvery).toBe(10)
+  let n = runs.length
+  await clock.advance(60_000)                                    // 10 s: peek on the :10 marks between the full looks, the far worker 4 times a minute
+  expect(looks(n).filter(k => k === 'far status').length).toBe(4)
+  expect(looks(n).filter(k => k === 'status').length).toBe(4)
+  expect(looks(n).filter(k => k === 'peek').length).toBe(4)      // :10 :20 :40 :50 (at :00 and :30 the full look stands for it)
+  const ui = await $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'Pane', requestId: 'dispatch-board',
+    props: { bodyColumns: 100, maxRows: 100, scroll: { offset: 0, bodyRows: 100 }, view: {} } } as never)
+  expect((await ui.find({ key: 'local' }))?.text).toBe('Local 10s')
+  expect((await ui.find({ key: 'local' }))?.props.hotkey).toBe('l')   // one character, as the Web button's
+  await ui.press({ key: 'local' })                               // 10 → 20
+  expect(JSON.parse(wrote.at(-1)!)).toEqual({ ...board, localEvery: 20 })
+  expect(wrote.at(-1)).toBe(`{"localEvery": 20, ${JSON.stringify(board).slice(1)}`)  // the file's own text, one key put in (not a rewrite in 2-space shape)
+  expect(state().localEvery).toBe(20)
+  expect((await ui.find({ key: 'local' }))?.text).toBe('Local 20s')
+  await clock.advance(20_000)                                    // the timer set before the choice runs out
+  n = runs.length
+  await clock.advance(60_000)                                    // 20 s: this machine's worker 3 times a minute and no peek, the far one still 4
+  expect(looks(n).filter(k => k === 'far status').length).toBe(4)
+  expect(looks(n).filter(k => k === 'status').length).toBe(3)
+  expect(looks(n).filter(k => k === 'peek').length).toBe(0)
+  await ui.press({ key: 'local' }); await ui.press({ key: 'local' })   // 20 → 60 → 5
+  expect(state().localEvery).toBe(5)
+  await clock.advance(15_000)
+  n = runs.length
+  await clock.advance(60_000)                                    // 5 s: the full looks as at 10 s, the light one on the 8 marks between them
+  expect(looks(n).filter(k => k === 'status').length).toBe(4)
+  expect(looks(n).filter(k => k === 'peek').length).toBe(8)
+  await ui.unmount()
+})
+
+test('board-state.json carries the ledger lines the web page draws, not the whole ledger; a line written over reaches it', async ($, on) => {
+  const line = (i: number, who: string, body: string) => `- 2026-12-2${1 + Math.floor(i / 250)} ${String(10 + Math.floor(i / 60) % 12).padStart(2, '0')}:${String(i % 60).padStart(2, '0')} · ${who} · ${body}`
+  const lines = Array.from({ length: 400 }, (_, i) => line(i, 'dispatch', `note: memo ${i}`))
+  lines[3] = line(3, 'w1', 'asked: old job'); lines[5] = line(5, 'w1', 'asked: last job asked'); lines[9] = line(9, 'w1', 'done: old end')
+  for (let i = 20; i < 27; i++) lines[i] = line(i, 'w1', `note: Codex review ${i}`)
+  const all = parseLog(lines.join('\n'), ['w1', 'dispatch'])
+  const kept = webLog(all)
+  expect(kept.slice(-80)).toEqual(all.slice(-80))                                   // the page's timeline: the last 80, in order
+  expect(kept.slice(0, -80).map(e => e.text)).toEqual(['last job asked', 'old end', ...[22, 23, 24, 25, 26].map(i => `Codex review ${i}`)])
+  expect(webLog(all.slice(0, 30))).toEqual(all.slice(0, 30))                         // a short ledger: all of it
+
+  const { clock, state } = await boardOf($, on, { name: 'w1', host: 'local', pane: 'w1:0.0' }, { '/log.md': () => lines.join('\n') })
+  expect(state().log).toEqual(JSON.parse(JSON.stringify(kept)))
+  lines[399] = line(399, 'dispatch', 'note: a line written over')                              // same count of lines
+  await clock.advance(6_000)
+  expect(state().log.at(-1)!.text).toBe('a line written over')
+})
+
+test('the Local button changes board.json\'s localEvery and leaves the rest of the text as it was written', async () => {
+  const hand = '{\n  "worker": "w.py",\n  "workers": [\n    { "name": "a", "host": "local", "pane": "1" }, { "name": "b", "host": "x", "pane": "2" }\n  ],\n  "localEvery": "5"\n}\n'
+  expect(withLocalEvery(hand, 10)).toBe(hand.replace('"5"', '10'))
+  const none = '{\n  "workers": [{ "name": "a", "host": "local", "pane": "1" }]\n}\n'
+  expect(withLocalEvery(none, 5)).toBe('{\n  "localEvery": 5,\n  "workers": [{ "name": "a", "host": "local", "pane": "1" }]\n}\n')
+  expect(JSON.parse(withLocalEvery('{"workers": []}', 20))).toEqual({ workers: [], localEvery: 20 })
+  expect(withLocalEvery('{}', 5)).toBe('{\n  "localEvery": 5\n}\n')  // the edited text does not parse: the whole board written anew
 })

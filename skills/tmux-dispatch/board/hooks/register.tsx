@@ -4,16 +4,40 @@ import type { EngineInterface, HookStream, ProcessSpawnChunk, ProcessSpawnResult
 import type { CodexDone, CodexRun, Entry, Info, Question, Row, View } from '../types'
 
 const PANE = 'dispatch-board'
-const POLL_MS = 20_000
-// The looks fall on the machine clock's 10 s marks (:00 :10 :20 …), not counted from when the pane opened, so the pane and
-// watch change together. Every mark: this machine's panes, the hooks' state read
-// at once (worker.py peek), a full status only of those that changed. Every POLL_MS mark (:00 :20 :40): a full status of all.
-const MARK_MS = 10_000
+const POLL_MS = 15_000
+// The looks fall on the machine clock's marks, not counted from when the pane opened, so the pane and watch change together.
+// SSH and docker workers: a full status every POLL_MS mark (:00 :15 :30 :45).
+// This machine's: on every mark of the chosen step (board.json "localEvery", the Local button: 5, 10, 20 or 60 s) the hooks'
+// state of all its panes read at once (worker.py peek) and a full status only of those that changed, and a full status of
+// them all with the far ones. A step of 20 or 60 s is the full status on its own marks and nothing in between.
+export const LOCAL_STEPS = [5, 10, 20, 60]
+/** s between the looks at this machine's workers: board.json "localEvery", else 10 (worker.py local_every reads the same) */
+export const localEvery = (board?: { localEvery?: unknown }) => {
+  const v = board?.localEvery, n = typeof v === 'number' || typeof v === 'string' ? Number(v) : 0
+  return n >= 1 ? n : 10
+}
+/** board.json's text with "localEvery" set to n and nothing else touched: dispatch writes the file by hand (an array on one
+ *  line stayed so). Falls back to a full rewrite if the edited text does not read back as the same board. */
+export const withLocalEvery = (raw: string, n: number) => {
+  const want = { ...(JSON.parse(raw) as Record<string, unknown>), localEvery: n }
+  const key = /("localEvery"\s*:\s*)(?:"[^"]*"|[^,}\s]+)/
+  const text = key.test(raw) ? raw.replace(key, `$1${n}`) : raw.replace(/^(\s*\{)(\s*\n)?/, (_, b: string, nl?: string) => nl ? `${b}\n  "localEvery": ${n},\n` : `${b}"localEvery": ${n}, `)
+  try {
+    const got = JSON.parse(text) as Record<string, unknown>
+    if (Object.keys(got).length === Object.keys(want).length && Object.entries(want).every(([k, v]) => JSON.stringify(got[k]) === JSON.stringify(v))) return text
+  } catch { /* fall through */ }
+  return JSON.stringify(want, null, 2) + '\n'
+}
 /** ms until the next mark of the clock */
-export const untilMark = (now: number, step = MARK_MS) => step - (now % step)
-/** is this mark one of the full looks (SSH and docker workers are read only then) */
-export const fullMark = (now: number, step = MARK_MS, full = POLL_MS) => Math.floor(now / step) % (full / step) === 0
+export const untilMark = (now: number, step: number) => step - (now % step)
+/** which looks fall on a mark passed since `last` (undefined: all of them): the rule of worker.py looks_due, in ms */
+export const looksDue = (now: number, last: number | undefined, fast: number, every = POLL_MS) => {
+  const crossed = (step: number) => last === undefined || Math.floor(now / step) !== Math.floor(last / step)
+  return { fast: crossed(fast), near: crossed(Math.max(fast, every)), far: crossed(every) }
+}
 const LOG_MS = 5_000
+// a session that is not a dispatch folder yet looks for board.json this often (two fs.exists a look)
+const WAIT_MS = 20_000
 const rows = atom({ plugin: 'dispatch-board', key: 'rows' } as const, [], { shape: 'rows-1' })
 const log = atom({ plugin: 'dispatch-board', key: 'log' } as const, [], { shape: 'log-2' })
 const view = atom({ plugin: 'dispatch-board', key: 'view' } as const, { open: '' })
@@ -23,6 +47,27 @@ const me = atom({ plugin: 'dispatch-board', key: 'me' } as const, 'idle')
 const info = atom({ plugin: 'dispatch-board', key: 'info' } as const, {}, { shape: 'info-1' })
 const webOn = atom({ plugin: 'dispatch-board', key: 'web' } as const, false)
 const WEB_PORT = 8787
+// 8787 when it is free, else a free port: a second dispatch folder's Web button started no server (the port was taken)
+// and opened the first folder's board
+// A port the server just closed is free: a plain bind refused it for ~30 s after any request, so off-and-on opened another
+// port and the open tab stayed "not reachable". Taken = something answers there, or the bind fails as the server's own
+// would (SO_REUSEADDR). The connect comes first: on a Mac that bind does not see a listener on 0.0.0.0
+export const FREE_PORT = `import socket
+s = socket.socket()
+try:
+    if socket.socket().connect_ex(("127.0.0.1", ${WEB_PORT})) == 0: raise OSError
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", ${WEB_PORT}))
+except OSError:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+print(s.getsockname()[1])`
+// a pane name goes into a remote shell's command line: quoted, so "a b:0.0; id" stays one word
+export const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
+/** the SSH call that runs `python3 - <args>` at a worker. board.json's host goes to ssh's own options and its docker name to
+    a remote shell: the host after "--", the name quoted (worker.py probe() does the same) */
+export const remoteCall = (w: { host: string; docker?: string }, args: string) =>
+  ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', '--', w.host, `${w.docker ? `docker exec -i ${sq(w.docker)} ` : ''}python3 - ${args}`]
 let web: HookStream<ProcessSpawnChunk, ProcessSpawnResult> | undefined
 const INFO_MS = 300_000
 // true while the pane is closed (or could not be placed): the band above the prompt offers to open it again
@@ -32,14 +77,14 @@ const closed = atom({ plugin: 'dispatch-board', key: 'closed' } as const, false)
 const standing = atom({ plugin: 'dispatch-board', key: 'standing' } as const, [])
 const codexClosed = atom({ plugin: 'dispatch-board', key: 'codexClosed' } as const, [])
 type Usage = NonNullable<Row['usage']>
-/** When a limit resets, local time: " (18:50)" within 12 hours, " (Fri 17:00)" within a week, " (1/20)" later; '' without one. */
+/** When a limit resets, local time: " (resets 18:50)" within 12 hours, " (resets Fri 17:00)" within a week, " (resets 1/20)" later; '' without one. */
 const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 export function resetText(at?: number, now = Date.now()): string {
   if (!at) return ''
   const d = new Date(at * 1000), hm = d.toTimeString().slice(0, 5), left = at * 1000 - now
-  return left < 43_200_000 ? ` (${hm})` : left < 7 * 86_400_000 ? ` (${WEEKDAY[d.getDay()]} ${hm})` : ` (${d.getMonth() + 1}/${d.getDate()})`
+  return left < 43_200_000 ? ` (resets ${hm})` : left < 7 * 86_400_000 ? ` (resets ${WEEKDAY[d.getDay()]} ${hm})` : ` (resets ${d.getMonth() + 1}/${d.getDate()})`
 }
-/** "5h 78% (18:50) · Week 25% (Fri 17:00)" from worker.py's usage (~/.claude/dispatch-usage); '' when the worker has none. */
+/** "5h 78% (resets 18:50) · Week 25% (resets Fri 17:00)" from worker.py's usage (~/.claude/dispatch-usage); '' when the worker has none. */
 export const usageText = (u?: Usage, now = Date.now()) =>
   [u?.five != null ? `5h ${u.five}%${resetText(u.five_reset, now)}` : '', u?.week != null ? `Week ${u.week}%${resetText(u.week_reset, now)}` : ''].filter(Boolean).join(' · ')
 /** 90+ danger, 70+ warning. */
@@ -118,7 +163,7 @@ export function motion(state: string, t: number): Art[] {
 
 type Worker = { name: string; role?: string; host: string; docker?: string; pane: string; project?: string }
 type Group = { name: string; lead?: string; workers: string[] }
-type Board = { worker: string; workers: Worker[]; dispatch?: { pane: string }; groups?: Group[]; icon?: string }
+type Board = { worker: string; workers: Worker[]; dispatch?: { pane: string }; groups?: Group[]; icon?: string; codexAccounts?: Record<string, string>; localEvery?: number }
 
 // Board order, a group's members gathered at its first member; `n` is the board number (the one master says), `header` a group's first card.
 export function arrange<R extends { name: string }>(list: R[], groups: Group[] = []): { r: R; n: number; header?: string; lead: boolean }[] {
@@ -153,8 +198,8 @@ type Job = NonNullable<Row['job']>
 /** "Shells 2 · 23 min · CPU 0%": how many, the oldest, CPU of all (a finished reply is told at once, its shells shown) */
 export const shellLine = (sh: { min: number; cpu: number }[] = []) =>
   sh.length ? `Shells ${sh.length} · ${Math.max(...sh.map(x => x.min))} min · CPU ${Math.round(sh.reduce((a, x) => a + x.cpu, 0) * 10) / 10}%` : ''
-export const withBg = <D extends { state: string; step?: string; bg?: number; stalled?: string }>(d: D): D =>
-  d.state !== 'idle' || !d.bg ? d
+export const withBg = <D extends { state: string; step?: string; bg?: number; stalled?: string; failed?: string }>(d: D): D =>
+  d.state !== 'idle' || !d.bg || d.failed ? d  // cut by an API error: left-over shells do not make it Working
     : d.stalled ? { ...d, state: 'menu' }
     : { ...d, state: 'busy', step: `${d.bg} running in background` }
 // the "Summary:" part the dispatch header asks every reply to end with, on one line
@@ -216,21 +261,33 @@ export function codexLogLine(c: CodexDone): string {
 }
 /** dispatch's ledger lines on what became of them: "<worker> · note: Codex …", newest first */
 export const codexNotes = (list: Entry[], who: string) => list.filter(e => e.who === who && e.kind === 'note' && /^Codex/.test(e.text)).slice(-5).reverse()
-/** "Codex 30d 2% (1/20)" beside Claude's limits; the same 70/90 levels */
+/** A card's own Codex reading, like Claude's: each card shows what its own machine or container's last Codex run wrote, never
+ * another machine's. acct "acct 1a2b · free" (or the name board.json codexAccounts gives
+ * that hash), last "last run 12/22 01:45" (local time) = when Codex wrote it, so an old number shows as old. */
+export function codexWho(u: Row['codexUsage'] = [], names: Record<string, string> = {}): { acct: string; last: string } {
+  const x = u[0]
+  if (!x) return { acct: '', last: '' }
+  const d = x.at ? new Date(x.at * 1000) : undefined
+  return { acct: [x.acct ? names[x.acct] ?? `acct ${x.acct.slice(0, 4)}` : '', x.plan ?? ''].filter(Boolean).join(' · '),
+           last: d ? `last run ${d.getMonth() + 1}/${d.getDate()} ${d.toTimeString().slice(0, 5)}` : '' }
+}
+/** "Codex 30d 2% (resets 1/20)" beside Claude's limits; the same 70/90 levels */
 export const codexUsageText = (u: Row['codexUsage'] = [], now = Date.now()) => (u.length ? `Codex ${u.map(x => `${x.name} ${x.pct}%${resetText(x.reset, now)}`).join(' · ')}` : '')
 /** A card's info as rows of pieces with a faint │ between them: ⌂ machine; Claude model │ account │ version, its limits on the
  * next line; Codex version │ limits when known. No background and no padding to other cards: those made the pieces run
  * together and wrap. compact: one ⌂ row. */
 export type Chip = { text: string; color?: string }
-export function chipRows(at: { host: string; docker?: string; project?: string }, i: Info = {}, u?: Usage, cu?: Row['codexUsage'], compact = false, now = Date.now()): { label: string; chips: Chip[] }[] {
+export function chipRows(at: { host: string; docker?: string; project?: string }, i: Info = {}, u?: Usage, cu?: Row['codexUsage'], compact = false, now = Date.now(), who = { acct: '', last: '' }): { label: string; chips: Chip[] }[] {
   const keep = (l: Chip[]) => l.filter(c => c.text)
   const machine = keep([{ text: at.host }, { text: at.docker ? `docker ${at.docker}` : '' }, { text: at.project ?? '' }])
-  const model = { text: shortModel(i.model) || '…' }, used = { text: usageText(u, now), color: usageColor(u) }
-  if (compact) return [{ label: '⌂', chips: keep([...machine, model, used]) }]
+  // one piece per window, so a narrow card moves "Week 23% (resets Fri 17:00)" down whole instead of splitting it
+  const pieces = (s: string, color?: string) => s.split(' · ').filter(Boolean).map(text => ({ text, color }))
+  const model = { text: shortModel(i.model) || '…' }, used = pieces(usageText(u, now), usageColor(u))
+  if (compact) return [{ label: '⌂', chips: keep([...machine, model, ...used]) }]
   const rows = [{ label: '⌂', chips: machine }, { label: 'Claude', chips: keep([model, { text: [i.email, i.plan].filter(Boolean).join(' · ') }, { text: i.cc ? `v${i.cc}` : '' }]) }]
-  if (used.text) rows.push({ label: '', chips: [used] })
-  const cx = codexUsageText(cu, now).replace(/^Codex /, '')
-  if (i.codex || cx) rows.push({ label: 'Codex', chips: keep([{ text: i.codex ? `v${i.codex}` : '' }, { text: cx, color: codexUsageColor(cu) }]) })
+  if (used.length) rows.push({ label: '', chips: used })
+  const cx = pieces(codexUsageText(cu, now).replace(/^Codex /, ''), codexUsageColor(cu))
+  if (i.codex || cx.length) rows.push({ label: 'Codex', chips: keep([{ text: i.codex ? `v${i.codex}` : '' }, { text: who.acct }, ...cx, { text: who.last }]) })
   return rows
 }
 /** A row's pieces in lines at `width` cells: the label takes 7, " │ " 3; a piece never splits, it starts the next line. */
@@ -245,19 +302,7 @@ export function chipLines(chips: Chip[], width: number): Chip[][] {
   }
   return lines
 }
-/** Each machine only knows the limits its own last Codex run saw: rows with the same window and reset time are taken for one
- * account and all get its newest reading (no time on one of them: the highest, use only grows until the reset). `old`: the rows
- * before, so a machine that drops out does not take the number back. No login file is read.
- * shortcut: two accounts whose window resets within the same minute would share a number; tell them apart when that happens. */
-export function shareCodex(fresh: Row[], old: Row[] = []): Row[] {
-  const all = [...fresh, ...old].flatMap(r => r.codexUsage ?? [])
-  return fresh.map(r => !r.codexUsage ? r : { ...r, codexUsage: r.codexUsage.map(u => {
-    const same = u.reset ? all.filter(x => x.name === u.name && x.reset && Math.abs(x.reset - u.reset!) < 60) : [u]
-    const by = (x: typeof u) => (same.every(s => s.at) ? x.at! : x.pct)
-    return same.reduce((a, b) => (by(b) > by(a) ? b : a))
-  }) })
-}
-/** In a Codex box, beside its name: "30d 25% used · 75% left (1/20)", the window with the least left (the account line has them all) */
+/** In a Codex box, beside its name: "30d 25% used · 75% left (resets 1/20)", the window with the least left (the account line has them all) */
 export function codexLeftText(u: Row['codexUsage'] = [], now = Date.now()): string {
   if (!u.length) return ''
   const x = u.reduce((a, b) => (b.pct > a.pct ? b : a))
@@ -267,7 +312,11 @@ export const codexUsageColor = (u: Row['codexUsage'] = []) => usageColor({ five:
 export const running = (d: { state: string; job?: Job }) => d.state === 'idle' && !!d.job?.what && d.job.alive !== false
 // mine: this worker's ledger lines. Working: the open asked (a request typed by the user: its transcript line; woke on its own: the done of its last reply, or a later note such as "restarted, carries on").
 // Answered: the reply's Summary, else the ledger done (a decision comes as a question screen, not a reply ending in "?").
-export function nowLine(d: { state: string; screen?: string[]; task?: string; step?: string; reply?: string; stalled?: string; by?: string; job?: Job }, mine: Entry[] = []): string {
+// a turn that did not finish: an API error (a usage limit) cut it, Esc stopped it, or a hook refused the request (worker.py status)
+export const stopped = (d: { failed?: string; interrupted?: boolean }) => !!(d.failed || d.interrupted)
+export function nowLine(d: { state: string; screen?: string[]; task?: string; step?: string; reply?: string; stalled?: string; by?: string; job?: Job; failed?: string; interrupted?: boolean; blocked?: string }, mine: Entry[] = []): string {
+  // not the reply before it as "Done" (a window cut by its limit read busy for good)
+  if (stopped(d)) return `${d.failed ?? (d.blocked ? `blocked by a hook: ${d.blocked}` : 'stopped with Esc')}${d.task ? ` · ${d.task}` : ''}`
   if (running(d)) return jobLine(d.job!)
   if (d.stalled && d.state === 'menu') return `stuck? · ${d.stalled}${d.task ? ` · ${d.task}` : ''}`
   if (d.state === 'menu') return activity(d.state, d.screen ?? [])
@@ -297,9 +346,9 @@ export const look = {
   checking: { label: ' CHECKING ', color: 'inactive' },
   unknown: { label: ' NO HOOK ', color: 'inactive' }, // no state hook in that pane: run install.sh there
 } as const
-export const nowLabel = (state: string, jobRuns?: boolean) => (state === 'busy' ? 'Working' : jobRuns ? 'Running' : 'Done')
-// the label's own color, apart from the badge: Working orange, Running blue, Done green
-export const labelColor = (label: string) => (label === 'Working' ? 'claude' : label === 'Running' ? 'suggestion' : 'success')
+export const nowLabel = (state: string, jobRuns?: boolean, stopped?: boolean) => (state === 'busy' ? 'Working' : stopped ? 'Stopped' : jobRuns ? 'Running' : 'Done')
+// the label's own color, apart from the badge: Working orange, Running blue, Done green, Stopped red
+export const labelColor = (label: string) => (label === 'Working' ? 'claude' : label === 'Running' ? 'suggestion' : label === 'Stopped' ? 'error' : 'success')
 
 // The one line of a worker's screen that says what it is doing now.
 export function activity(state: string, screen: string[]): string {
@@ -437,7 +486,7 @@ async function readBoardFor($: { fs: { read: (p: string) => Promise<string> } })
 }
 
 // An ended run's result: asked of its worker once, kept in dispatch/codex/<id>.json (the folder ignores itself in git), so
-// neither the 20 s status nor board-state.json carries it, and the web board still asks no worker.
+// neither the 15 s status nor board-state.json carries it, and the web board still asks no worker.
 // shortcut: the files are never removed (about 10-20 KB a run); clean by age if the folder ever gets big.
 const codexFile = (id: string) => `${root}/dispatch/codex/${id}.json`
 const codexDir = async ($: EngineInterface) => {
@@ -451,7 +500,7 @@ async function closeCodex($: EngineInterface, ids: string[]): Promise<void> {
   await $.fs.write(CLOSED(), JSON.stringify(await read($, codexClosed)))
   await snapshot($)
 }
-const codexAsked = new Set<string>() // once per session: a run whose result cannot be read is not asked again every 20 s
+const codexAsked = new Set<string>() // once per session: a run whose result cannot be read is not asked again every 15 s
 async function keepCodex($: EngineInterface, board: Board, script: string, list: Row[]): Promise<void> {
   for (const r of list) for (const { id } of r.codexLog ?? []) {
     const w = board.workers.find(x => x.name === r.name)
@@ -461,7 +510,7 @@ async function keepCodex($: EngineInterface, board: Board, script: string, list:
     const args = ['codex', w.pane, '--id', id]
     const got = await $.process.run(
       w.host === 'local' ? ['python3', '-', ...args]
-        : ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.host, `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - ${args.join(' ')}`],
+        : remoteCall(w, `codex ${sq(w.pane)} --id ${sq(id)}`),
       { stdin: script, timeoutMs: 25_000 }).catch(() => undefined)
     let text: unknown
     try { text = JSON.parse(got?.stdout.trim().split('\n').pop() || '{}').text } catch { /* not readable: shown as such */ }
@@ -469,6 +518,19 @@ async function keepCodex($: EngineInterface, board: Board, script: string, list:
     await codexDir($)
     await $.fs.write(codexFile(id), JSON.stringify({ text }))
   }
+}
+
+/** The ledger lines the web page draws: its last n, and of each worker the last asked and done (the "x →" mark) and the last
+ * 5 Codex notes. The whole ledger went into board-state.json before: 281 KB of 398 KB, fetched every 3 s. */
+export function webLog(list: Entry[], n = 80): Entry[] {
+  const keep = new Set(list.slice(-n)), seen = new Map<string, number>()
+  for (let i = list.length - 1; i >= 0; i--) {
+    const e = list[i]!, codex = e.kind === 'note' && /^Codex/.test(e.text)
+    if (!codex && e.kind !== 'asked' && e.kind !== 'done') continue
+    const k = `${e.who} ${codex ? 'Codex' : e.kind}`, c = seen.get(k) ?? 0
+    if (c < (codex ? 5 : 1)) { keep.add(e); seen.set(k, c + 1) }
+  }
+  return list.filter(e => keep.has(e))
 }
 
 type Store = Parameters<typeof read>[0] & { fs: { write: (p: string, t: string) => Promise<unknown> } }
@@ -481,13 +543,15 @@ async function snapshot($: Store): Promise<void> {
     rows: await read($, rows),
     codexClosed: await read($, codexClosed),
     info: await read($, info),
-    log: await read($, log),
+    log: webLog(await read($, log)),
     decisions: openDecisions(await read($, log)),
     delegations: [...(await read($, standing)), ...openDelegations(await read($, log), (board?.workers ?? []).map(w => w.name), board?.groups)],
     jobs: openJobs(await read($, log)).map(j => jobLine(j)),
     workers: (board?.workers ?? []).map(({ name, role, host, docker, project }) => ({ name, role, host, docker, project })),
     groups: board?.groups ?? [],
     icon: iconOf(board?.icon),
+    codexAccounts: board?.codexAccounts ?? {},
+    localEvery: localEvery(board),
   }
   await $.fs.write(`${root}/dispatch/board-state.json`, JSON.stringify(state)).catch(() => undefined)
 }
@@ -497,152 +561,173 @@ async function reopen($: EngineInterface): Promise<void> {
   await update($, closed, () => !r.isPlaced)
 }
 
+// opens the pane and starts its looks, once the session's folder is known to be a dispatch folder
+// (a function of this file's top level: the engine hands $ to no other)
+async function start($: EngineInterface, base: string): Promise<void> {
+  root = base
+  // a reload or a new session has no server child: the button starts off
+  await update($, webOn, () => false)
+  const shut: unknown = await $.fs.read(CLOSED()).then(s => JSON.parse(s)).catch(() => [])
+  await update($, codexClosed, () => (Array.isArray(shut) ? shut.map(String) : []))
+  await $.command.register({ name: 'workers', description: 'Show the dispatch workers pane' })
+  const opened = await $.ui.open({ id: PANE, title: 'Dispatch' })
+  await update($, closed, () => !opened.isPlaced)
+
+  const readBoard = async (): Promise<Board> =>
+    (boardCache = JSON.parse(await $.fs.read(`${root}/dispatch/board.json`)) as Board)
+
+  // only: the workers to look at now (the fast look found them changed, or only their mark has come); the rest keep their row
+  const poll = async (only?: string[]): Promise<boolean> => {
+    if (polling) return false
+    polling = true
+    try {
+      const board = await readBoard()
+      const script = await $.fs.read(board.worker)
+      const ledger = await read($, log)
+      const fresh = await Promise.all(
+        board.workers.map((w, i) => ({ w, i })).filter(x => !only || only.includes(x.w.name)).map(async ({ w, i }): Promise<Row> => {
+          // n: the board number (board.json order, from 1); board-state.json carries it so dispatch's status table matches
+          const base = { name: w.name, n: i + 1, role: w.role ?? '', checkedAt: Date.now() }
+          try {
+            const r = await $.process.run(
+              w.host === 'local' ? ['python3', '-', 'status', w.pane] : remoteCall(w, `status ${sq(w.pane)}`),
+              { stdin: script, timeoutMs: 25_000 },
+            )
+            const d = withBg(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
+            if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
+            return { ...base, state: d.state, running: running(d), ...(stopped(d) ? { stopped: true } : {}),
+              activity: nowLine(d, ledger.filter(e => e.who === w.name)), reply: d.reply ?? '', usage: d.usage,
+              ...(d.bg && d.shells?.length ? { shells: shellLine(d.shells) } : {}),
+              ...(d.codex?.length ? { codex: d.codex } : {}), ...(d.codex_log?.length ? { codexLog: d.codex_log } : {}), ...(d.codex_usage?.length ? { codexUsage: d.codex_usage } : {}),
+              ...(d.state === 'menu' && d.questions?.length ? { questions: d.questions } : {}) }
+          } catch (err) {
+            return { ...base, state: 'error', activity: String(err).slice(0, 120) }
+          }
+        }),
+      )
+      // board order: a worker put on the board shows at its own first look, one taken off goes at the next
+      await update($, rows, old => (only ? board.workers.flatMap(w => fresh.find(f => f.name === w.name) ?? old.find(o => o.name === w.name) ?? []) : fresh))
+      await snapshot($)
+      void keepCodex($, board, script, fresh).catch(() => undefined)
+      return true
+    } catch (err) {
+      $.ui.status(`dispatch-board: ${String(err).slice(0, 80)}`)
+      return false
+    } finally {
+      polling = false
+    }
+  }
+
+  let sigs: Record<string, string> = {}
+  const fastLook = async () => {
+    if (polling) return
+    try {
+      const board = boardCache ?? (await readBoard())
+      const local = board.workers.filter(w => w.host === 'local')
+      if (!local.length) return
+      const r = await $.process.run(['python3', '-', 'peek', local.map(w => w.pane).join(',')], { stdin: await $.fs.read(board.worker), timeoutMs: 5_000 })
+      const now = changedPanes(sigs, JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
+      const names = local.filter(w => now.changed.includes(w.pane)).map(w => w.name)
+      if (!names.length || (await poll(names))) sigs = now.sigs // a look that could not run is tried again next time
+    } catch {
+      // an older worker.py without peek, or tmux gone: the full look still runs
+    }
+  }
+
+  const readStanding = async () => {
+    // the project's CLAUDE.md sits beside dispatch/, or one up when the ledger is under docs/
+    const md = await $.fs.read(`${root}/CLAUDE.md`).catch(() => $.fs.read(`${root}/../CLAUDE.md`)).catch(() => '')
+    const now = standingDelegations(md)
+    if (JSON.stringify(now) === JSON.stringify(await read($, standing))) return
+    await update($, standing, () => now)
+    await snapshot($)
+  }
+  const readLog = async () => {
+    void readStanding().catch(() => undefined)
+    try {
+      const board = await readBoard()
+      const md = await $.fs.read(`${root}/dispatch/log.md`)
+      const list = parseLog(md, [...board.workers.map(w => w.name), 'dispatch'])
+      const old = await read($, log)
+      if (JSON.stringify(old) === JSON.stringify(list)) return // not the count: a line written over keeps it
+      await update($, log, () => list)
+      await snapshot($)
+    } catch {
+      // no ledger yet: keep the timeline empty
+    }
+  }
+
+  const readInfo = async () => {
+    try {
+      const board = await readBoard()
+      const script = await $.fs.read(`${$.plugin.root}/assets/info.py`)
+      const ask = async (argv: string[]): Promise<Info> => {
+        const r = await $.process.run(argv, { stdin: script, timeoutMs: 40_000 })
+        return JSON.parse(r.stdout.trim().split('\n').pop() || '{}')
+      }
+      const got = await Promise.all([
+        ...board.workers.map(async w => {
+          const i = await ask(w.host === 'local' ? ['python3', '-', w.pane] : remoteCall(w, sq(w.pane))).catch(() => ({}) as Info)
+          return [w.name, { ...i, project: w.project ?? i.project }] as const
+        }),
+        ...(board.dispatch ? [ask(['python3', '-', board.dispatch.pane]).catch(() => ({}) as Info).then(i => ['dispatch', i] as const)] : []),
+      ])
+      // a fresh /clear has no model yet: keep the one seen before
+      await update($, info, old => Object.fromEntries(got.map(([k, i]) => [k, { ...i, model: i.model ?? old[k]?.model, cc: i.cc ?? old[k]?.cc }])))
+      await snapshot($)
+    } catch {
+      // keep what is there
+    }
+  }
+
+  void poll()
+  void readLog()
+  void readInfo()
+  $.clock.every(INFO_MS, () => void readInfo())
+  // to just past the next mark of either step (+20 ms, so the wait after it is a whole step); the step is read at every
+  // mark, so a new choice counts from the next look
+  const untilNext = (now: number) => Math.min(untilMark(now, localEvery(boardCache) * 1000), untilMark(now, POLL_MS)) + 20
+  let last = await $.clock.now() // the look above was full
+  const onMark = async () => {
+    const now = await $.clock.now()
+    $.clock.after(untilNext(now), () => void onMark())
+    const due = looksDue(now, last, localEvery(boardCache) * 1000)
+    last = now
+    const names = (boardCache?.workers ?? []).filter(w => (w.host === 'local' ? due.near : due.far)).map(w => w.name)
+    if (due.near && due.far) void poll()
+    else if (names.length) void poll(names)
+    else if (due.fast) void fastLook()
+  }
+  $.clock.after(untilNext(last), () => void onMark())
+  $.clock.every(LOG_MS, () => void readLog())
+  // animate only while someone works or waits on a question: an idle board does not redraw,
+  // but for motion's coffee, once in 2 s (every second frame, 40 ticks on: the steam turns, the header's spinner stays on its glyph)
+  let still = 0
+  $.clock.every(FRAME_MS, async () => {
+    const now = await read($, rows)
+    if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu' || r.codex?.length)) await update($, tick, n => (n + 1) % 1000)
+    else if (iconOf(boardCache?.icon) === 'motion' && ++still % 2 === 0) await update($, tick, n => (n + 40) % 1000)
+  })
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const cwd = e.cwd
     // loaded in every session (install.sh CLAUDE_CODE_PLUGIN_DIRS): only a dispatch master folder gets the pane
     // the ledger is <folder>/dispatch, or <folder>/docs/dispatch when the project keeps its records in docs/ (SKILL.md)
-    const base = (await $.fs.exists(`${cwd}/dispatch/board.json`)) ? cwd
+    const find = async () => (await $.fs.exists(`${cwd}/dispatch/board.json`)) ? cwd
       : (await $.fs.exists(`${cwd}/docs/dispatch/board.json`)) ? `${cwd}/docs` : undefined
-    if (!base) return next(e)
-    root = base
-    // a reload or a new session has no server child: the button starts off
-    await update($, webOn, () => false)
-    const shut: unknown = await $.fs.read(CLOSED()).then(s => JSON.parse(s)).catch(() => [])
-    await update($, codexClosed, () => (Array.isArray(shut) ? shut.map(String) : []))
-    await $.command.register({ name: 'workers', description: 'Show the dispatch workers pane' })
-    const opened = await $.ui.open({ id: PANE, title: 'Dispatch' })
-    await update($, closed, () => !opened.isPlaced)
-
-    const readBoard = async (): Promise<Board> =>
-      (boardCache = JSON.parse(await $.fs.read(`${root}/dispatch/board.json`)) as Board)
-
-    // only: the workers to look at now (the fast look found them changed); the rest keep their row
-    const poll = async (only?: string[]): Promise<boolean> => {
-      if (polling) return false
-      polling = true
-      try {
-        const board = await readBoard()
-        const script = await $.fs.read(board.worker)
-        const ledger = await read($, log)
-        const fresh = await Promise.all(
-          board.workers.map((w, i) => ({ w, i })).filter(x => !only || only.includes(x.w.name)).map(async ({ w, i }): Promise<Row> => {
-            const remote = `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - status ${w.pane}`
-            // n: the board number (board.json order, from 1); board-state.json carries it so dispatch's status table matches
-            const base = { name: w.name, n: i + 1, role: w.role ?? '', checkedAt: Date.now() }
-            try {
-              const r = await $.process.run(
-                w.host === 'local' ? ['python3', '-', 'status', w.pane] : ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.host, remote],
-                { stdin: script, timeoutMs: 25_000 },
-              )
-              const d = withBg(JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
-              if (!d.state) return { ...base, state: 'error', activity: (d.error ?? r.stderr).trim().slice(0, 120) }
-              return { ...base, state: d.state, running: running(d),
-                activity: nowLine(d, ledger.filter(e => e.who === w.name)), reply: d.reply ?? '', usage: d.usage,
-                ...(d.bg && d.shells?.length ? { shells: shellLine(d.shells) } : {}),
-                ...(d.codex?.length ? { codex: d.codex } : {}), ...(d.codex_log?.length ? { codexLog: d.codex_log } : {}), ...(d.codex_usage?.length ? { codexUsage: d.codex_usage } : {}),
-                ...(d.state === 'menu' && d.questions?.length ? { questions: d.questions } : {}) }
-            } catch (err) {
-              return { ...base, state: 'error', activity: String(err).slice(0, 120) }
-            }
-          }),
-        )
-        await update($, rows, old => shareCodex(only ? old.map(r => fresh.find(f => f.name === r.name) ?? r) : fresh, old))
-        await snapshot($)
-        if (!only) void keepCodex($, board, script, fresh).catch(() => undefined)
-        return true
-      } catch (err) {
-        $.ui.status(`dispatch-board: ${String(err).slice(0, 80)}`)
-        return false
-      } finally {
-        polling = false
-      }
+    const base = await find()
+    if (base) await start($, base)
+    else {
+      // a session that hands out its first work writes board.json after it started, and /clear does not start it again: keep looking, open the pane when the file appears
+      const wait = $.clock.every(WAIT_MS, async () => {
+        const found = await find().catch(() => undefined)
+        if (!found || root !== '.') return
+        wait.cancel()
+        await start($, found)
+      })
     }
-
-    let sigs: Record<string, string> = {}
-    const fastLook = async () => {
-      if (polling) return
-      try {
-        const board = boardCache ?? (await readBoard())
-        const local = board.workers.filter(w => w.host === 'local')
-        if (!local.length) return
-        const r = await $.process.run(['python3', '-', 'peek', local.map(w => w.pane).join(',')], { stdin: await $.fs.read(board.worker), timeoutMs: 5_000 })
-        const now = changedPanes(sigs, JSON.parse(r.stdout.trim().split('\n').pop() || '{}'))
-        const names = local.filter(w => now.changed.includes(w.pane)).map(w => w.name)
-        if (!names.length || (await poll(names))) sigs = now.sigs // a look that could not run is tried again next time
-      } catch {
-        // an older worker.py without peek, or tmux gone: the full look every 20 s still runs
-      }
-    }
-
-    const readStanding = async () => {
-      // the project's CLAUDE.md sits beside dispatch/, or one up when the ledger is under docs/
-      const md = await $.fs.read(`${root}/CLAUDE.md`).catch(() => $.fs.read(`${root}/../CLAUDE.md`)).catch(() => '')
-      const now = standingDelegations(md)
-      if (JSON.stringify(now) === JSON.stringify(await read($, standing))) return
-      await update($, standing, () => now)
-      await snapshot($)
-    }
-    const readLog = async () => {
-      void readStanding().catch(() => undefined)
-      try {
-        const board = await readBoard()
-        const md = await $.fs.read(`${root}/dispatch/log.md`)
-        const list = parseLog(md, [...board.workers.map(w => w.name), 'dispatch'])
-        const old = await read($, log)
-        if (old.length === list.length) return
-        await update($, log, () => list)
-        await snapshot($)
-      } catch {
-        // no ledger yet: keep the timeline empty
-      }
-    }
-
-    const readInfo = async () => {
-      try {
-        const board = await readBoard()
-        const script = await $.fs.read(`${$.plugin.root}/assets/info.py`)
-        const ask = async (argv: string[]): Promise<Info> => {
-          const r = await $.process.run(argv, { stdin: script, timeoutMs: 40_000 })
-          return JSON.parse(r.stdout.trim().split('\n').pop() || '{}')
-        }
-        const got = await Promise.all([
-          ...board.workers.map(async w => {
-            const remote = `${w.docker ? `docker exec -i ${w.docker} ` : ''}python3 - ${w.pane}`
-            const i = await ask(w.host === 'local' ? ['python3', '-', w.pane] : ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', w.host, remote]).catch(() => ({}) as Info)
-            return [w.name, { ...i, project: w.project ?? i.project }] as const
-          }),
-          ...(board.dispatch ? [ask(['python3', '-', board.dispatch.pane]).catch(() => ({}) as Info).then(i => ['dispatch', i] as const)] : []),
-        ])
-        // a fresh /clear has no model yet: keep the one seen before
-        await update($, info, old => Object.fromEntries(got.map(([k, i]) => [k, { ...i, model: i.model ?? old[k]?.model, cc: i.cc ?? old[k]?.cc }])))
-        await snapshot($)
-      } catch {
-        // keep what is there
-      }
-    }
-
-    void poll()
-    void readLog()
-    void readInfo()
-    $.clock.every(INFO_MS, () => void readInfo())
-    const onMark = async () => {
-      const now = await $.clock.now()
-      $.clock.after(untilMark(now) + 20, () => void onMark()) // +20: land just past the mark, so the next wait is a whole step
-      if (fullMark(now)) void poll()
-      else void fastLook()
-    }
-    $.clock.after(untilMark(await $.clock.now()) + 20, () => void onMark())
-    $.clock.every(LOG_MS, () => void readLog())
-    // animate only while someone works or waits on a question: an idle board does not redraw,
-    // but for motion's coffee, once in 2 s (every second frame, 40 ticks on: the steam turns, the header's spinner stays on its glyph)
-    let still = 0
-    $.clock.every(FRAME_MS, async () => {
-      const now = await read($, rows)
-      if ((await read($, me)) === 'busy' || now.some(r => r.state === 'busy' || r.state === 'menu' || r.codex?.length)) await update($, tick, n => (n + 1) % 1000)
-      else if (iconOf(boardCache?.icon) === 'motion' && ++still % 2 === 0) await update($, tick, n => (n + 40) % 1000)
-    })
-
     return next(e)
   })
 
@@ -715,7 +800,7 @@ export const register: Register = on => {
     const chipsOf = (name: string) => {
       const w = board?.workers.find(x => x.name === name), i = infos[name] ?? {}, r = raw.find(x => x.name === name)
       const at = w ? { host: w.host === 'local' ? 'this machine' : w.host, docker: w.docker, project: i.project } : { host: 'this machine', project: i.project }
-      return chipRows(at, i, r?.usage, r?.codexUsage, density < 2)
+      return chipRows(at, i, r?.usage, r?.codexUsage, density < 2, Date.now(), codexWho(r?.codexUsage, board?.codexAccounts))
     }
     const LABEL: Record<string, string> = { Claude: 'claude', Codex: CODEX_COLOR }
     // width: the card's text cells, so the lines here are the ones the card's height counts (metaRows)
@@ -738,7 +823,8 @@ export const register: Register = on => {
         web = undefined
         return update($, webOn, () => false)
       }
-      const stream = $.process.spawn({ argv: ['python3', `${$.plugin.root}/web/server.py`, root, '--port', String(WEB_PORT)] })
+      const port = Number((await $.process.run(['python3', '-c', FREE_PORT]).catch(() => undefined))?.stdout.trim()) || WEB_PORT
+      const stream = $.process.spawn({ argv: ['python3', `${$.plugin.root}/web/server.py`, root, '--port', String(port)] })
       web = stream
       await update($, webOn, () => true)
       // the loop is the server's life: Stop, the session ending or a reload ends it
@@ -752,10 +838,23 @@ export const register: Register = on => {
           await update($, webOn, () => false)
         }
       })()
-      const url = `http://127.0.0.1:${WEB_PORT}`
+      const url = `http://127.0.0.1:${port}`
       await $.process.run(['open', url]).catch(() => $.process.run(['xdg-open', url])).catch(() => $.ui.toast(`web board: ${url}`))
     }
     const resize = (d: number) => update($, view, v => ({ ...v, density: Math.min(2, Math.max(0, (v.density ?? 2) + d)) }))
+    // board.json is dispatch's file: read as it is now, one key changed, the rest as it was written. watch reads it every round.
+    const nextLocal = async () => {
+      try {
+        const raw = await $.fs.read(`${root}/dispatch/board.json`), now = JSON.parse(raw) as Board
+        const n = LOCAL_STEPS[(LOCAL_STEPS.indexOf(localEvery(now)) + 1) % LOCAL_STEPS.length]!
+        boardCache = { ...now, localEvery: n }
+        await $.fs.write(`${root}/dispatch/board.json`, withLocalEvery(raw, n))
+        await snapshot($)
+        await update($, tick, n => (n + 1) % 1000) // redraw: the label is read from board.json, no atom holds it
+      } catch (err) {
+        $.ui.toast(`board.json: ${String(err).slice(0, 80)}`)
+      }
+    }
 
     const colorOf = (who: string) => {
       const r = list.find(x => x.name === who)
@@ -887,6 +986,9 @@ export const register: Register = on => {
             <Button key="web" label={webIsOn ? 'Stop web board' : 'Open web board'} hotkey="w" variant={webIsOn ? 'primary' : 'secondary'} onPress={toggleWeb}>
               {webIsOn ? 'Web ●' : 'Web ○'}
             </Button>
+            <Button key="local" label="How often this machine's workers are checked (5, 10, 20, 60 s)" hotkey="l" onPress={nextLocal}>
+              {`Local ${localEvery(board)}s`}
+            </Button>
             <Button key="smaller" label="−" hotkey="-" dimColor={density === 0} onPress={() => resize(-1)} />
             <Button key="bigger" label="+" hotkey="=" dimColor={density === 2} onPress={() => resize(1)} />
           </Box>
@@ -939,7 +1041,7 @@ export const register: Register = on => {
           const color = look[r.state].color
           // Now shows the whole summary, wrapped; the tree beside the card needs its row count
           // shortcut: counts cells, not word breaks, so a word-wrapped line can run one row past the tree; fine for a guide line
-          const nowText = `${nowLabel(r.state, r.running)}   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
+          const nowText = `${nowLabel(r.state, r.running, r.stopped)}   ${pending?.from ? `${short(pending.from)} → ${short(pending.who)} ` : ''}${r.activity || '-'}`
           const textCols = Math.max(10, cols - 8 - artCols), rowsOf = (s: string) => Math.max(1, Math.ceil(cells(s) / textCols))
           const nowRows = rowsOf(nowText)
           const metaRows = metaLines(r.name, textCols).length
@@ -1008,7 +1110,7 @@ export const register: Register = on => {
                     </Box>
                     <Meta name={r.name} width={textCols} />
                     <Text wrap="wrap">
-                      <Text color={labelColor(nowLabel(r.state, r.running))}>{nowLabel(r.state, r.running)}   </Text>
+                      <Text color={labelColor(nowLabel(r.state, r.running, r.stopped))}>{nowLabel(r.state, r.running, r.stopped)}   </Text>
                       {pending?.from ? <Arrow en={pending} /> : <Text />}
                       <Text>{r.activity || '-'}</Text>
                     </Text>

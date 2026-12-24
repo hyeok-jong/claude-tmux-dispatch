@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install tmux-dispatch for Claude Code:
 #   1. link skills/tmux-dispatch into ~/.claude/skills (the skill, worker.py and the board)
-#   2. add the state hook (scripts/state_hook.py) to the hooks in ~/.claude/settings.json: workers report their state;
+#   2. add the state hook (scripts/state_hook.py: start, prompt, tool, question, Stop and StopFailure) to the hooks in
+#      ~/.claude/settings.json: workers report their state;
 #      and a Stop hook (scripts/watch_check.py): a dispatch conversation may not end its turn while its watch is off
 #   3. add the board to CLAUDE_CODE_PLUGIN_DIRS in ~/.claude/settings.json so every new session loads it
 #      (skip with --no-board; settings.json is backed up first)
@@ -32,7 +33,7 @@ hooks = s.setdefault("hooks", {})
 cmd = lambda f: f'if [ -f "{scripts}/{f}" ]; then python3 "{scripts}/{f}"; fi'
 added = 0
 for event, matcher, f in (("PreToolUse", "AskUserQuestion", "state_hook.py"), ("PostToolUse", "*", "state_hook.py"),
-                          ("Notification", None, "state_hook.py"), ("Stop", None, "state_hook.py"),
+                          ("Notification", None, "state_hook.py"), ("Stop", None, "state_hook.py"), ("StopFailure", None, "state_hook.py"),
                           ("SessionStart", None, "state_hook.py"), ("UserPromptSubmit", None, "state_hook.py"),
                           ("Stop", None, "watch_check.py")):
     if any(f in h.get("command", "") for e in hooks.get(event, []) for h in e.get("hooks", [])):
