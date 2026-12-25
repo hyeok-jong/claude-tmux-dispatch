@@ -15,6 +15,10 @@ TAG = "dregr" + uuid.uuid4().hex[:12]  # in the command line of everything a cas
 os.environ.pop("CLAUDE_CONFIG_DIR", None)  # run from a second account's Claude: the fake panes must not write into its real folder
 test_tmux.private_server(TAG)
 ENV = dict(os.environ, HOME=HOME, TMPDIR=TMP, DISPATCH_WATCH_EVERY="1")
+# this dispatch as its asks sign themselves: SKILL.md's own FROM line, run in the dispatch folder. A watch started with no
+# --from must name itself the same (worker.py dispatch_name), or every ask of its own dispatch reads as another's
+FROM = subprocess.run(["sh", "-c", next(l for l in open(os.path.join(HERE, "..", "SKILL.md"), encoding="utf-8") if l.startswith('FROM="')) + 'printf %s "$FROM"'],
+                      capture_output=True, text=True, cwd=DISP).stdout
 panes = {}
 
 
@@ -53,8 +57,8 @@ def w(*a, inp=None, timeout=60, cwd=None, env=None):
         return r.returncode, {"raw": r.stdout + r.stderr}
 
 
-def ask(p, msg, *more):
-    return w("ask", p, "--from", "test", "--b64", __import__("base64").b64encode(msg.encode()).decode(), *more)
+def ask(p, msg, *more, sender=None):
+    return w("ask", p, "--from", sender or FROM, "--b64", __import__("base64").b64encode(msg.encode()).decode(), *more)
 
 
 def watch_once(secs):
@@ -370,11 +374,11 @@ def r_multi():
 @case('a claude -p inside the pane overwrote the state', '', 'INNER: still busy after the inner Stop')
 def r_inner():
     p = open_pane("inner"); settle()
-    ask(p, "INNER")
+    ask(p, "INNER 12")  # 12 s of work after the inner Stop: on a busy machine the look below came after a 3 s turn had ended
     d = until(p, lambda d: d["state"] == "busy")
     time.sleep(1)
     assert status(p)["state"] == "busy", "inner Stop must not end the outer turn"
-    assert [e["event"] for e in events(20)] == ["end"]
+    assert [e["event"] for e in events(30)] == ["end"]
 
 
 @case("a dispatch request's reply told twice (ask/wait and watch)", '22 of 45 notices', 'ask returns no reply + one watch')
@@ -463,9 +467,9 @@ def cut_by_limit(p, how):
     r = ask(p, how)[1]
     assert r.get("sent"), r
     d = until(p, lambda d: d["state"] == "idle" and d.get("turn") == n + 1)
-    assert d["state"] == "idle" and "resets Dec 29 at 8am" in d.get("failed", "") and not d.get("interrupted"), {k: d.get(k) for k in ("state", "turn", "done", "failed", "interrupted")}
+    assert d["state"] == "idle" and "resets Jan 9 at 8am" in d.get("failed", "") and not d.get("interrupted"), {k: d.get(k) for k in ("state", "turn", "done", "failed", "interrupted")}
     ev = events(15)
-    assert [(e["event"], e["by"], e["id"], e["state"]) for e in ev] == [("end", "dispatch", r["id"], "idle")] and "resets Dec 29 at 8am" in ev[0].get("failed", ""), ev
+    assert [(e["event"], e["by"], e["id"], e["state"]) for e in ev] == [("end", "dispatch", r["id"], "idle")] and "resets Jan 9 at 8am" in ev[0].get("failed", ""), ev
     assert "not finished" in ev[0].get("note", "") and events(6, quiet=3) == [], ev   # told once
     b = ask(p, "SLEEP 0")[1]  # the limit lifted: asked again
     assert b.get("sent"), b
@@ -487,7 +491,7 @@ def r_stopfailure():
     hook = bare_hook("a7")
     hook("SessionStart", source="startup")
     hook("UserPromptSubmit", sent="abcd1234", prompt="[dispatch · t · #abcd1234]\nlong work")
-    s = hook("StopFailure", error="rate_limit", last_assistant_message="You've hit your usage limit · resets Dec 29 at 8am")
+    s = hook("StopFailure", error="rate_limit", last_assistant_message="You've hit your usage limit · resets Jan 9 at 8am")
     assert (s["state"], s["turn"], s["done"], s["open"], s["by"], s["id"]) == ("idle", 1, 1, False, "dispatch", "abcd1234") and "resets" in s["failed"], s
     assert s["ends"] == [{"n": 1, "by": "dispatch", "id": "abcd1234", "failed": s["failed"]}], s
     s = hook("UserPromptSubmit", prompt="go on")  # asked again: an ordinary turn, the words gone, nothing merged
@@ -1247,6 +1251,19 @@ def hook_run(pane, ev, tmux=None, **kw):
     return json.load(open(os.path.join(HOME, ".claude", "dispatch-state", pane + ".json")))
 
 
+@case('stop on a window with its own shell running: the close question came up, the window stayed, yet stopped: true; choosing there made choose die', "",
+      "ask HOLD -> stop gives stopped: false and the screen, exit 1 -> choose 1 gives state gone, exit 0 -> the window is closed")
+def r_stop_dialog():
+    p = open_pane("stopdlg"); settle()
+    assert ask(p, "HOLD")[1].get("sent"); until(p, lambda d: d.get("done") == 1)
+    code, d = w("stop", p, env=dict(ENV, DISPATCH_STOP_WAIT="3"))
+    assert code == 1 and d.get("stopped") is False and d.get("state") == "menu" and any("Background work is running" in l for l in d.get("screen", [])), (code, d)
+    code, r = w("choose", p, "1")
+    assert code == 0 and r.get("state") == "gone", (code, r)   # was a traceback: the state of a pane that is no longer there
+    assert subprocess.run(["tmux", "has-session", "-t", "=" + p.split(":")[0]], capture_output=True).returncode != 0
+    panes.pop("stopdlg"); board()
+
+
 @case('a turn whose end a Stop hook had blocked once was told twice with the same id', "", 'state hook: start, prompt, Stop, Stop (stop_hook_active) -> only the second end marked again, the watch notice carries again and a note')
 def r_stop_twice():
     hook_run("71", "SessionStart"); hook_run("71", "UserPromptSubmit", prompt="do it")
@@ -1299,7 +1316,174 @@ def r_wait_failed():
     assert r.get("sent"), r
     t0 = time.time()
     code, got = w("wait", p, "--id", r["id"], "--timeout", "40", timeout=60)
-    assert code == 1 and "resets Dec 29 at 8am" in got.get("failed", "") and not got.get("timeout") and time.time() - t0 < 30, (code, got)
+    assert code == 1 and "resets Jan 9 at 8am" in got.get("failed", "") and not got.get("timeout") and time.time() - t0 < 30, (code, got)
+
+
+@case("a request put into a window another dispatch looks after: neither side knew", "",
+      "ask with another --from into a watched window -> it goes in, owner and warning; end and question notices carry from and other / none for its own requests and the user's typing / "
+      "the same on a refused ask while a question is up and on choose --from / ask --check sends nothing and leaves no mark, only owner / the owner's watch gets one start when another puts a request in, none for its own")
+def r_other_dispatch():
+    assert FROM.endswith(" · dispatch-home") and len(FROM) > len(" · dispatch-home"), FROM
+    p = open_pane("od"); settle()  # this dispatch's watch has looked at the pane: it is its worker
+    marks = json.load(open(note_file(p, ".watch")))
+    assert list(marks) == [FROM], marks  # the watch named itself as SKILL.md's FROM does
+    with open(note_file(p, ".watch"), "w") as f:  # a dispatch whose watch last looked an hour ago holds it no more
+        json.dump({**marks, "laptop · gone": time.time() - 3600}, f)
+    other = "laptop · other"
+    # before sending: who holds the pane, read only (nothing goes in, no mark is left, the pane stays idle)
+    before = open(note_file(p, ".watch")).read()
+    code, r = w("ask", p, "--from", other, "--check")
+    assert code == 0 and r.get("check") is True and r.get("state") == "idle" and r.get("owner") == FROM and "another dispatch" in r.get("warning", "") and "sent" not in r, (code, r)
+    assert open(note_file(p, ".watch")).read() == before and not os.path.exists(note_file(p, ".sent")) and status(p)["state"] == "idle"
+    code, r = w("ask", p, "--from", FROM, "--check")  # its own worker: no owner
+    assert code == 0 and r == {"check": True, "state": "idle"}, (code, r)
+    assert w("ask", p, "--check")[0] == 2  # who is asking must be said
+    code, r = ask(p, "SLEEP 6")  # its own request: nothing said, and no "start" while it runs
+    assert code == 0 and r.get("sent") and "owner" not in r and "warning" not in r, r
+    ev = events(30)
+    assert [(e["event"], e["id"], e.get("from"), e.get("other")) for e in ev] == [("end", r["id"], FROM, None)], ev
+    code, r = ask(p, "SLEEP 6", sender=other)  # another dispatch's: it goes in all the same, and both sides are told
+    assert code == 0 and r.get("sent") is True and r.get("owner") == FROM and "another dispatch" in r.get("warning", ""), (code, r)
+    ev = events(30, quiet=10)  # the owner hears of it the moment it goes in (once), then of its end
+    assert [(e["event"], e["by"], e["id"], e.get("from"), e.get("other")) for e in ev] == [("start", "dispatch", r["id"], other, True), ("end", "dispatch", r["id"], other, True)], ev
+    assert ev[0]["state"] == "busy" and "summary" not in ev[0] and "at once" in ev[0].get("note", ""), ev[0]
+    tm("send-keys", "-t", p, "-l", "SLEEP 1"); time.sleep(0.3); tm("send-keys", "-t", p, "Enter")  # typed in the window: nobody's name stays on it
+    ev = events(20)
+    assert [(e["event"], e["by"], "from" in e, "other" in e) for e in ev] == [("end", "user", False, False)], ev
+    ask(p, "ASK 1", sender=other)  # a question on the other's request: the owner's watch tells whose it is
+    ev = [e for e in events(20) if e["event"] != "start"]  # "start" comes first only when a look falls before the question
+    assert [(e["event"], e.get("from"), e.get("other")) for e in ev] == [("menu", other, True)], ev
+    code, r = ask(p, "SLEEP 1", sender=other)  # refused as ever while a question is up, with the same words
+    assert code == 3 and r.get("owner") == FROM and "warning" in r, (code, r)
+    code, r = w("choose", p, "1", "--from", other)
+    assert code == 0 and r.get("answered") and r.get("owner") == FROM, (code, r)
+    events(20)
+    ask(p, "ASK 1"); events(20)
+    code, r = w("choose", p, "1")  # no --from: who answers is not known, nothing is said
+    assert code == 0 and r.get("answered") and "owner" not in r and "warning" not in r, (code, r)
+
+
+@case("the end after a cut turn (limit, API error, Esc) vanished or came twice", "",
+      "news(): ends 6 and 7 together after a cut 5 -> 6, then 7. A 5 that only lost its failed -> quiet")
+def r_cut_then_ends():
+    fr = {"json": json, "time": time}
+    src = open(W).read()
+    exec(src[src.index("def news("):src.index("def probe(")], fr)
+    news = fr["news"]
+    idle = {"state": "idle", "turn": 5, "done": 5, "ask": 0, "reply": "x"}
+    end = lambda n, **kw: {"n": n, "by": "dispatch", "id": f"m{n}", **kw}
+    for cut in ({"failed": "limit", "ends": [end(5, failed="limit")]}, {"interrupted": True, "ends": []}):
+        _, k = news(None, {**idle, "state": "busy", "done": 4})
+        ev, k = news(k, {**idle, **cut})
+        assert ev == "end", (cut, ev, k)                  # the cut turn itself: once
+        assert news(k, {**idle, **cut})[0] is None, cut
+        if "failed" in cut:  # the hook's next event (a SessionStart too) drops "failed": still that end, not another
+            ev, k = news(k, {**idle, "ends": cut["ends"]})
+            assert ev is None, (ev, k)
+        two = {**idle, "turn": 7, "done": 7, "ends": [*cut["ends"], end(6), end(7, by="self")]}
+        got = []
+        for _ in range(3):
+            ev, k = news(k, two)
+            got.append((ev, k["turn"]))
+        assert got == [("end", 6), ("end", 7), (None, 7)], (cut, got)
+
+
+@case("a watch starting while another process held watch.pid for reading ended with already 0 and no watch ran", "",
+      "watch.pid held with a read lock for 0.7 s while watch starts -> no already, it runs")
+def r_watch_looker():
+    import fcntl
+    board()
+    with open(os.path.join(DISP, "dispatch", "watch.pid"), "a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_SH)
+        a = subprocess.Popen([sys.executable, "-B", W, "watch", DISP, "--timeout", "3"], env=ENV, stdout=subprocess.PIPE, text=True)
+        time.sleep(0.7)
+    out = a.communicate(timeout=30)[0]
+    assert "already" not in out and '"timeout"' in out, out
+
+
+@case("peek died with a traceback when no tmux server runs", "", "peek with a TMUX_TMPDIR that has no server -> exit 0, null for every pane")
+def r_peek_no_server():
+    d = tempfile.mkdtemp(dir=TMP)
+    code, r = w("peek", "a:0.0,b:0.0", env=dict(ENV, TMUX_TMPDIR=d))
+    assert code == 0 and r == {"a:0.0": None, "b:0.0": None}, (code, r)
+
+
+@case("a pane or window that is not there, in a session that is alive, died with a traceback, and peek gave another pane's state", "",
+      "a missing pane and a missing window: status, ask, esc, stop all say no such pane and exit 2, peek says null")
+def r_gone_pane():
+    p = open_pane("gp"); settle()
+    for t in (p[:-1] + "7", p[:-3] + "5.0"):
+        for cmd in (("status", t), ("esc", t), ("stop", t), ("ask", t, "--from", FROM, "--b64", "eA==")):
+            code, r = w(*cmd)
+            assert code == 2 and "no such pane" in r.get("error", ""), (cmd, code, r)
+    code, r = w("peek", f"{p[:-1]}7,{p[:-3]}5.0,{p}")
+    assert code == 0 and r[p[:-1] + "7"] is None and r[p[:-3] + "5.0"] is None and r[p] and r[p][0] == "idle", (code, r)
+    assert status(p)["state"] == "idle"  # the pane itself is untouched
+
+
+@case("after a turn cut by a limit, the same conversation starting again turned the end notice into a plain end", "",
+      "ask LIMITHOOK -> SessionStart (resume) before watch looks -> the end notice carries failed and the note")
+def r_limit_resume():
+    p = open_pane("lr"); settle()
+    n = status(p).get("turn", 0)
+    a = ask(p, "LIMITHOOK")[1]
+    until(p, lambda d: d["state"] == "idle" and d.get("done") == n + 1)
+    f = json.load(open(note_file(p)))
+    assert "resets" in f.get("failed", ""), f
+    env = dict(ENV, TMUX_PANE=tm("display", "-p", "-t", p, "#{pane_id}"), TMUX=tm("display", "-p", "-t", p, "#{socket_path}") + ",1,0")
+    subprocess.run([sys.executable, "-B", HOOK], input=json.dumps({"hook_event_name": "SessionStart", "source": "resume", "session_id": f["sid"],
+                                                                 "transcript_path": f.get("transcript")}), text=True, env=env, check=True)
+    f = json.load(open(note_file(p)))
+    assert "failed" not in f and "resets" in f["ends"][-1].get("failed", ""), f  # the hook dropped it from the top; the turn's own entry keeps it
+    ev = events(15)
+    assert [(e["event"], e["id"]) for e in ev] == [("end", a["id"])] and "resets" in ev[0].get("failed", "") and "not finished" in ev[0].get("note", ""), ev
+
+
+@case("the job-ended notice repeated while the worker rested (a job never told, 6-7 shells left)", "5 job notices in 30 minutes",
+      "news(): a job that came and went without ever being told stays quiet while the worker's shells run; a told one, or none left, is told once as before")
+def r_job_untold():
+    fr = {"json": json, "time": time}
+    src = open(W).read()
+    exec(src[src.index("def news("):src.index("def probe(")], fr)
+    news = fr["news"]
+    job = lambda pid: {"where": f"pid={pid}", "pid": pid, "what": "tmux new-session", "alive": True, "auto": True}
+    idle = {"state": "idle", "turn": 5, "done": 5, "ask": 1, "reply": "x"}
+    _, k = news(None, idle)
+    for pid, n in ((1, 7), (2, 6)):  # what the worker's background agents leave outside the pane comes and goes: quiet
+        ev, k = news(k, {**idle, "job": job(pid), "bg": n})
+        assert ev is None, (pid, ev)
+        ev, k = news(k, {**idle, "bg": n})
+        assert ev is None, (pid, ev, k)
+    ev, k = news(k, {**idle, "bg": 6, "stalled": "6 background shell(s) 40m with no CPU"})  # shells nothing will end do not hold it
+    assert ev == "job", (ev, k)
+    _, k = news(None, idle)  # never told, and nothing of the worker's own runs: told as before
+    ev, k = news(k, {**idle, "job": job(1)})
+    ev, k = news(k, idle)
+    assert ev == "job", (ev, k)
+    _, k = news(None, {**idle, "state": "busy", "done": 4})  # told with a turn's end: its end is told whatever still runs
+    ev, k = news(k, {**idle, "job": job(3), "bg": 2})
+    assert ev == "end", ev
+    ev, k = news(k, {**idle, "job": job(4), "bg": 2})  # the told job goes on under another first pid
+    assert ev is None, ev
+    ev, k = news(k, {**idle, "bg": 2})
+    assert ev == "job", (ev, k)
+    old = {"turn": 5, "ask": 1, "since": None, "job": "pid=9", "codex": {}, "codex_since": "x", "codex_told": []}
+    assert news(old, {**idle, "bg": 2})[0] == "job"  # a watch.json from before "job_told": as told
+
+
+@case("a board.json row missing its name or pane killed watch with a traceback", "",
+      "board.json with incomplete and numeric rows, and workers null -> watch does not die and runs to its timeout")
+def r_broken_rows():
+    p = open_pane("br"); settle()
+    d = tempfile.mkdtemp(dir=TMP)
+    os.makedirs(os.path.join(d, "dispatch"))
+    for rows in ([{"name": "no-pane"}, {"pane": "x:0.0"}, 7, {"name": "ok", "host": "local", "pane": p}], None):
+        with open(os.path.join(d, "dispatch", "board.json"), "w") as f:
+            json.dump({"workers": rows}, f)
+        code, r = w("watch", d, "--timeout", "3", "--from", FROM)
+        assert code == 1 and r == {"timeout": True}, (rows, code, r)
+        seen = list(json.load(open(os.path.join(d, "dispatch", "watch.json"))))
+        assert seen == (["ok"] if rows else []), (rows, seen)  # the good row was looked at
 
 
 # already tested statically (test_worker.py, board tests): cursor on a menu without numbers, the folder-trust screen,

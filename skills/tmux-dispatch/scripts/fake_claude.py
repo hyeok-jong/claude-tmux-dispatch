@@ -6,6 +6,7 @@ WAKESTOP n (wakes with a Stop only) · JOB n (a detached process with the sessio
 reported by a Still running line) · SHELL n (a background shell under Claude) · HOOKHELPER (a hook helper left at Stop) ·
 INNER (a claude -p inside fires a Stop) · ABSORB n (what is typed in the next n s is read into this turn, as Claude Code
 does with a queued message: its prompt hook fires, no turn of its own) · BLOCKED (another hook refuses the request: Claude Code's own entry, no turn, the text back in the box) ·
+HOLD (the next /exit asks first, as Claude Code does while a shell of its own runs: 1 leaves, anything else stays) ·
 LIMIT (a usage limit cuts the turn: Claude Code's own error entry and no Stop hook, as a real window left it) · LIMITHOOK (the same, and the
 StopFailure hook the docs name for it) · QUOTE n (interrupt words quoted mid-turn, then n s more work) · COMPACT (a compaction summary) · /exit. Esc stops a turn without a Stop hook.
 FAKE_TAG: a word unique to the test run. FAKE_SWALLOW=n: the first n Enters are swallowed (a slow remote pane).
@@ -26,6 +27,7 @@ old = termios.tcgetattr(fd)
 tty.setcbreak(fd)
 swallow = int(os.environ.get("FAKE_SWALLOW") or 0)
 wake = []  # (at, how)
+holding = []  # HOLD: /exit asks first
 
 
 def hook(ev, **kw):
@@ -131,7 +133,7 @@ def turn(prompt):
         return prompt + " "
     log(type="user", message={"role": "user", "content": prompt})
     if cmd in ("LIMIT", "LIMITHOOK"):  # the entry Claude Code 2.1.352 left when a real window hit its limit, cut down; no Stop
-        words = "You've hit your usage limit · resets Dec 29 at 8am"
+        words = "You've hit your usage limit · resets Jan 9 at 8am"
         log(type="assistant", message={"id": str(uuid.uuid4()), "model": "<synthetic>", "role": "assistant", "stop_reason": "stop_sequence", "type": "message",
                                        "content": [{"type": "text", "text": words}]},
             apiError="usage_limit_reached", error="rate_limit", isApiErrorMessage=True, apiErrorStatus=429, apiErrorType="rate_limit_error")
@@ -140,8 +142,15 @@ def turn(prompt):
             hook("StopFailure", error="rate_limit", error_details="429 Too Many Requests", last_assistant_message=words)
         return box()
     if cmd == "/exit":
+        if holding:  # the screen Claude Code put up when its own shell was running, cut down
+            print("Background work is running\nThe following will stop when you exit:\n\n❯ 1. Exit and stop tasks\n  2. Move to background and exit\n"
+                  "  3. Stay\n\nenter to confirm · esc to cancel", flush=True)
+            if answer(1) != "1":
+                return box()
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
         sys.exit(0)
+    if cmd == "HOLD":
+        holding.append(1)
     if cmd == "SLEEP" and not work(n):
         return interrupted()
     if cmd == "ABSORB":
@@ -182,7 +191,7 @@ def turn(prompt):
         subprocess.Popen(["sh", "-c", f": ~/.claude/shell-snapshots/fake.sh; sleep {n}; true"])  # two commands: sh stays, as Claude's do
     if cmd == "INNER":
         subprocess.run([sys.executable, __file__, "--inner"])
-        if not work(3):
+        if not work(n or 3):
             return interrupted()
     if cmd == "QUOTE":  # the interrupt words quoted mid-turn (a prompt and a tool result), with no Esc: still working
         hook("PostToolUse", tool_name="Bash")

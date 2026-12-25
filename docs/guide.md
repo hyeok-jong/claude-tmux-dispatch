@@ -100,7 +100,7 @@ On the machine clock's marks (every 15 s for ssh and docker workers; this machin
 - A `system` entry with `subtype: turn_duration` marks the end of the turn. `wait` returns:
 
   ```json
-  {"id": "701909d3", "session_id": "4e96a8dd-e149-4c09-991a-f357eb45dce5",
+  {"id": "701909d3", "session_id": "0f1e2d3c-4b5a-4c6d-8e7f-a1b2c3d4e5f6",
    "summary": "Summary:\n- test_app.py passes (4 tests) after the app.py fix ...", "chars": 1184}
   ```
 
@@ -316,7 +316,7 @@ Open a card (its number key, or click) to read its **Last reply** and ledger. Pr
 
 ### 8. Finish
 
-Workers keep running until you say so. To stop one: "stop web". The dispatch checks the work is committed, sends `/exit` (`worker.py stop`), and removes it from `board.json`.
+Workers keep running until you say so. To stop one: "stop web". The dispatch checks the work is committed, sends `/exit` (`worker.py stop`, which reports whether the window really closed: a worker whose background shells are still running asks first, and that question is yours to answer), and removes it from `board.json`.
 
 ---
 

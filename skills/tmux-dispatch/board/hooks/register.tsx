@@ -561,6 +561,15 @@ async function reopen($: EngineInterface): Promise<void> {
   await update($, closed, () => !r.isPlaced)
 }
 
+// /clear starts the session's values over and raises no session.start: the ones that say what is shut are put back
+async function restore($: EngineInterface): Promise<void> {
+  const shut: unknown = await $.fs.read(CLOSED()).then(s => JSON.parse(s)).catch(() => [])
+  await update($, codexClosed, () => (Array.isArray(shut) ? shut.map(String) : []))
+  await update($, webOn, () => !!web)
+  const up = (await $.ui.panes()).some(p => p.id === PANE && p.isPlaced)
+  await update($, closed, () => !up)
+}
+
 // opens the pane and starts its looks, once the session's folder is known to be a dispatch folder
 // (a function of this file's top level: the engine hands $ to no other)
 async function start($: EngineInterface, base: string): Promise<void> {
@@ -692,8 +701,11 @@ async function start($: EngineInterface, base: string): Promise<void> {
     const now = await $.clock.now()
     $.clock.after(untilNext(now), () => void onMark())
     const due = looksDue(now, last, localEvery(boardCache) * 1000)
-    last = now
     const names = (boardCache?.workers ?? []).filter(w => (w.host === 'local' ? due.near : due.far)).map(w => w.name)
+    // a look still running (a slow SSH worker) would skip this one: `last` stays, so it is taken at the next mark of
+    // either step, not a whole chosen step (20 or 60 s) later
+    if (names.length && polling) return
+    last = now
     if (due.near && due.far) void poll()
     else if (names.length) void poll(names)
     else if (due.fast) void fastLook()
@@ -745,6 +757,11 @@ export const register: Register = on => {
     const was = await read($, me)
     await update($, me, () => e.status)
     if (root !== '.' && was !== e.status) await snapshot($)
+    return next(e)
+  })
+
+  on('classic.SessionStart', async ($, e, next) => {
+    if (e.source === 'clear' && root !== '.') await restore($)
     return next(e)
   })
 

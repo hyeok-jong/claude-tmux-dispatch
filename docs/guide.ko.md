@@ -100,7 +100,7 @@ python3 worker.py watch ~/dispatch-home --timeout 86400     # dispatch가 백그
 - `subtype: turn_duration`인 `system` 항목이 차례의 끝입니다. 그때 `wait`가 돌려주는 것:
 
   ```json
-  {"id": "701909d3", "session_id": "4e96a8dd-e149-4c09-991a-f357eb45dce5",
+  {"id": "701909d3", "session_id": "0f1e2d3c-4b5a-4c6d-8e7f-a1b2c3d4e5f6",
    "summary": "Summary:\n- test_app.py passes (4 tests) after the app.py fix ...", "chars": 1184}
   ```
 
@@ -316,7 +316,7 @@ dispatch 대화에 입력합니다(한국어로 써도 됩니다).
 
 ### 8. 마치기
 
-일꾼은 내가 끄라고 할 때까지 계속 돕니다. 끄려면 "web 꺼"라고 합니다. dispatch가 커밋됐는지 확인하고 `/exit`(`worker.py stop`)를 보낸 뒤 `board.json`에서 뺍니다.
+일꾼은 내가 끄라고 할 때까지 계속 돕니다. 끄려면 "web 꺼"라고 합니다. dispatch가 커밋됐는지 확인하고 `/exit`(`worker.py stop`)를 보낸 뒤 `board.json`에서 뺍니다. `stop`은 창이 정말 닫혔는지 보고 알려 줍니다. 뒤에서 도는 셸이 남은 일꾼은 닫기 전에 먼저 묻고, 그 질문은 사용자가 답합니다.
 
 ---
 

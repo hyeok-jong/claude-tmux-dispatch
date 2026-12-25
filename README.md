@@ -112,7 +112,7 @@ dispatch  blog asks "Do you trust this folder?": 1) No, exit  2) Yes, I trust th
 dispatch  blog still has: old screenshots in README (put off), 1 open decision (image width). Stop it anyway?
 ```
 
-A new window is opened with the model and the effort named: `medium` unless the job needs more, and then the dispatch recommends a higher one and asks first. When closing, it asks once more because something is still open, then stops it and takes it off the board.
+A new window is opened after the dispatch asks which model to use (with a recommendation), and with the model and the effort named: `medium` unless the job needs more, and then the dispatch recommends a higher one and asks first. When closing, it asks once more because something is still open, then stops it and takes it off the board.
 
 ## Why
 

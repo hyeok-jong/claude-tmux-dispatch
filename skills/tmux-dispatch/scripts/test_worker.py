@@ -29,7 +29,13 @@ assert len(o) == 2 and "No, exit" in o[0], o                       # the real sc
 print("ok")
 
 # wait --id: the reply is the turn after the message is read, not the turn running when it was queued
-import json, os, tempfile, types
+import atexit, json, os, shutil, tempfile, types
+_mkdtemp = tempfile.mkdtemp
+def _mk(*a, **kw):  # every folder made below goes when the run ends: they piled up in $TMPDIR
+    d = _mkdtemp(*a, **kw)
+    atexit.register(shutil.rmtree, d, True)
+    return d
+tempfile.mkdtemp = _mk
 csrc = src[src.index("def convo("):src.index("def interrupted_after(")]  # which record is the pane's: used by wait, doing, hooked
 wsrc = csrc + src[src.index("def wait("):src.index("ap = argparse.ArgumentParser()")]
 class Done(Exception): pass
@@ -78,8 +84,8 @@ for box, want in [("❯ Press up to edit queued messages", False), ("❯ ", Fals
     ns = {"re": re, "tm": lambda *a, box=box: "\n".join(["  ⎿  Queued · ctrl+x ctrl+s to send now", rule, box, rule, "  ⏵⏵ auto mode on"])}
     exec(psrc, ns)
     assert ns["pending_input"]("p") is want, (box, want)
-titled = "─" * 30 + " [dispatch · laptop · demo-master · 2026-01-05 02:35 UTC+0000 · #8ed43717] ( (Branch 2) ─"
-ns = {"re": re, "tm": lambda *a: "\n".join(["✻ Bloviating… (4m 57s)", rule, "cost", "$5.60", "last $0.39", "", titled, "❯ ", rule, "  ⏵⏵ auto mode on"])}
+titled = "─" * 30 + " [dispatch · laptop · demo-master · 2026-01-05 02:35 UTC+0000 · #1a2b3c4d] ( (Branch 3) ─"
+ns = {"re": re, "tm": lambda *a: "\n".join(["✻ Bloviating… (2m 10s)", rule, "cost", "$1.20", "last $0.10", "", titled, "❯ ", rule, "  ⏵⏵ auto mode on"])}
 exec(psrc, ns)
 assert ns["pending_input"]("p") is False                         # a titled rule above the box is a rule
 # dim text in the box is Claude's own hint, not unsent text (the codes are capture-pane -e of 2.1.352)

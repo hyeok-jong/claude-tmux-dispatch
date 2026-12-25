@@ -80,7 +80,7 @@ except Exception:
     prev = {}
 # numbers, not text, say what is new: turn +1 per request, done = the turn that ended, ask +1 per question.
 # watch tells master once per number; by/id say who asked that turn.
-keep = {k: prev[k] for k in ("turn", "done", "ask", "by", "id", "open", "step", "since", "codex_version", "ends", "merged") if k in prev}
+keep = {k: prev[k] for k in ("turn", "done", "ask", "by", "id", "from", "open", "step", "since", "codex_version", "ends", "merged") if k in prev}
 s = {"turn": 0, "done": 0, "ask": 0, **keep, "at": time.time(), "sid": e.get("session_id"), "event": ev,
      # one machine can run two accounts, each Claude started with its own CLAUDE_CONFIG_DIR: only this pane knows which
      # folder holds its record and its login. The state folder itself stays in ~/.claude, where master looks.
@@ -88,6 +88,9 @@ s = {"turn": 0, "done": 0, "ask": 0, **keep, "at": time.time(), "sid": e.get("se
      "transcript": e.get("transcript_path"),
      # pane ids start again from %0 with each tmux server and this file stays: a reader drops one whose pane is not its own
      **({"pane_pid": root} if root else {})}
+# who asked the turn that is open: "from" = the dispatch that sent it (worker.py ask leaves its --from in <pane>.sent), so
+# the watch of the pane's own dispatch can tell a request another dispatch put in
+who = lambda: {"by": s.get("by") or "user", "id": s.get("id"), **({"from": s["from"]} if s.get("from") else {})}
 if ev == "PreToolUse" and tool == "AskUserQuestion":
     s.update(state="menu", questions=(e.get("tool_input") or {}).get("questions"), ask=s["ask"] + 1)
 elif ev == "Notification" and e.get("notification_type") == "permission_prompt":
@@ -111,17 +114,18 @@ elif ev == "UserPromptSubmit":
         # the turn before got no Stop: this prompt was queued and Claude Code read it into the running turn (or Esc ended
         # that turn, which no hook tells). Its by/id are listed with the next end, or the request that opened it is never
         # told as ended
-        s["merged"] = [*(s.get("merged") or []), {"n": s["turn"], "by": s.get("by") or "user", "id": s.get("id")}][-7:]
+        s["merged"] = [*(s.get("merged") or []), {"n": s["turn"], **who()}][-7:]
     sent = f[:-5] + ".sent"
     try:
-        mid = json.load(open(sent)).get("id")
+        note = json.load(open(sent))
+        mid = note.get("id")
     except Exception:
         mid = None
     if mid and "#" + mid in prompt:
         os.remove(sent)
-        s.update(by="dispatch", id=mid)
+        s.update({"by": "dispatch", "id": mid, "from": note.get("from")})
     else:
-        s.update(by="self" if woke else "user", id=None)
+        s.update({"by": "self" if woke else "user", "id": None, "from": None})
     s.update(state="busy", turn=s["turn"] + 1, open=True, step="")
 elif ev in ("Stop", "StopFailure"):
     # a Stop hook blocked the end and Claude went on: the same request ends once more. It keeps its by and id and takes a new
@@ -130,11 +134,11 @@ elif ev in ("Stop", "StopFailure"):
     if not s.get("open"):  # a Stop with no request before it: woke on its own
         s.update(turn=s["turn"] + 1)
         if not e.get("stop_hook_active"):  # another hook blocked the end and Claude went on: still that request's turn
-            s.update(by="self", id=None)
+            s.update({"by": "self", "id": None, "from": None})
     s.update(state="idle", done=s["turn"], open=False)
     # who asked each of the last turns that ended: watch looks every 10 s and told only the newest of several ends, so a
     # dispatch request's end was lost when the worker woke by itself right after it
-    s["ends"] = [x for x in [*(s.get("ends") or []), *(s.pop("merged", None) or [])] if x.get("n") != s["turn"]][-7:] + [{"n": s["turn"], "by": s.get("by") or "user", "id": s.get("id"), **({"again": True} if again else {})}]
+    s["ends"] = [x for x in [*(s.get("ends") or []), *(s.pop("merged", None) or [])] if x.get("n") != s["turn"]][-7:] + [{"n": s["turn"], **who(), **({"again": True} if again else {})}]
     if ev == "StopFailure":
         # an API error (a usage limit) ended the turn: no Stop comes, the pane stayed busy for good and dispatch was told
         # nothing. The error's own words, gone with the next request
@@ -145,7 +149,7 @@ elif ev == "SessionStart":
     if prev.get("sid") != s["sid"]:
         # another conversation in this pane (a new Claude in a reused pane id, /clear): its numbers start at 0 and nothing of
         # the old one stays; "since" tells watch they started again
-        for k in ("by", "id", "step", "ends", "merged"):
+        for k in ("by", "id", "from", "step", "ends", "merged"):
             s.pop(k, None)
         s.update(turn=0, done=0, ask=0, since=s["at"])
     s.update(state="idle", open=False, codex_version=codex_version)
@@ -164,7 +168,7 @@ else:
     sys.exit(0)
 tmp = f"{f}.{os.getpid()}.tmp"  # one per run: hooks at the same moment shared one and the second replace failed (22 of 60)
 with open(tmp, "w") as fh:
-    json.dump(s, fh, ensure_ascii=False)
+    json.dump(s, fh)  # ASCII only: "from" puts a "·" into every dispatch turn, and this machine's locale may not be UTF-8
 os.replace(tmp, f)
 if ev == "SessionStart":
     # Files of panes that are gone piled up with no way out. Most careful way:
@@ -175,7 +179,7 @@ if ev == "SessionStart":
         live = {x.lstrip("%") for x in subprocess.run(["tmux", "list-panes", "-a", "-F", "#{pane_id}"], capture_output=True, text=True, timeout=5).stdout.split()}
         tag = server_tag(os.environ.get("TMUX", "").split(",")[0])
         for g in glob.glob(os.path.join(d, "*")) if live else []:
-            m = re.fullmatch(r"(\d+)(|-[0-9a-f]{8})\.(json|lock|sent|json\.\d+\.tmp)", os.path.basename(g))
+            m = re.fullmatch(r"(\d+)(|-[0-9a-f]{8})\.(json|lock|sent|watch|(?:json|watch)\.\d+\.tmp)", os.path.basename(g))
             if m and m[2] == tag and m[1] not in live and time.time() - os.path.getmtime(g) > 7 * 86400:
                 os.remove(g)
     except Exception:

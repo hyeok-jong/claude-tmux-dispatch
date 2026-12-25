@@ -10,21 +10,29 @@ If a hook on the worker's side refuses the request (for example one that allows 
 2. **The pane's state is `unknown`** (a machine without the state hook): a question could be up and nobody would know. Look at `screen`, and only when it is at its prompt send again with `--no-hook`. The end of a request sent that way cannot be told by `watch` (`unknown` is not `idle`): read the answer with `wait <pane> --id <id>`.
 3. **`--from` is missing.**
 
+## A pane that another dispatch looks after
+
+A worker belongs to the dispatch that has it registered and watches it. Each time `watch` looks at a worker it leaves that dispatch's name and the time next to the pane's state file (`~/.claude/dispatch-state/<pane>.watch`). The file stays on the worker's machine, so workers over SSH and docker work the same way. `watch` builds its own name in the same form as `FROM` (`<machine> · <project folder name>`). A dispatch whose `--from` for `ask` differs from that form starts `watch <project folder> --from "$FROM"` to give it the same name (otherwise its own requests read as someone else's).
+
+- **The one sending:** before sending, read `ask <pane> --from "$FROM" --check`. It sends nothing and leaves no mark on the pane (`status --from` leaves the caller's name, so do not use it for this). If `{"check":true,"state"}` comes back with `owner` and `warning`, another dispatch looks after that pane: tell the user in one line which dispatch it is and ask whether to send (if the user has already clearly said to send straight into that pane, only tell them). When you send: if the name in `ask --from` differs from the one that looks after the pane, the result carries `owner` and `warning`. The request goes in all the same (`"sent":true`). They also come when `ask` is refused because a question is up (exit code 3), so you know before answering that question. `choose` cannot tell who is answering, so it adds them only when given `--from`. The end and question notices go only to the owner's `watch`, so after sending straight in, tell the user which dispatch's pane got what.
+- **The one that looks after it:** the moment another dispatch puts a request in, `watch` says so with `event: "start"` (once per request, never for a request this dispatch sent; when a question comes up or the turn ends before `watch`'s next look, only that notice comes, with no `start`). When it comes, tell the user at once in one line who put what in. `from` in the `watch` notice is the dispatch that sent the request. An end or question with `"other": true` is not this dispatch's work: tell the user who put it in and note it in the ledger. This dispatch does not answer the question that request raises, even inside a delegated scope.
+- **How long a pane counts as looked after:** one that `watch` looked at within 30 minutes. `watch` looks every round: 15 s for SSH and docker workers, and for this machine's workers the longer of 15 s and the step chosen with the panel's `Local` button (60 s if `Local` is 60). If "looked N s ago" in `warning` is far beyond that, that `watch` is not looking at the pane now (the worker was put down, or the `watch` is off).
+
 ## Exit codes
 
-Every command prints one line of JSON and ends. The reason of an error is in `error`.
+Every command prints one line of JSON and ends (except `screen`, which prints the screen as it is). The reason of an error is in `error`.
 
 | command | 0 | 1 | 2 | 3 |
 |---|---|---|---|---|
-| `ask` | sent (`sent:true`) | put in but did not go in (4 Enters), or a hook on the worker's side refused it (`blocked`) | not sent: no `--from`, a pane whose state is unknown (without `--no-hook`), text already in the input box | a question screen is up, or came up while sending |
-| `choose` | answered | pressed, but the question is still up (`answered:false`) | that number is not on screen, the number of questions and of `--each` differ, a pane without the state hook (`unknown`) | — |
+| `ask` | sent (`sent:true`); `--check` only reads (`check:true`) | put in but did not go in (4 Enters), or a hook on the worker's side refused it (`blocked`) | not sent: no `--from`, a pane whose state is unknown (without `--no-hook`), text already in the input box | a question screen is up, or came up while sending |
+| `choose` | answered (`state: gone` when the chosen option closed the window) | pressed, but the question is still up (`answered:false`) | that number is not on screen, the number of questions and of `--each` differ, a pane without the state hook (`unknown`) | — |
 | `wait` | got the answer | timeout (`timeout`), or the turn was cut by an API error (`failed`) | no conversation record for that pane, an empty `--id` | stopped on a question (`state: menu`) |
-| `watch` | something to tell | timeout (`timeout`), no `board.json` | — | — |
-| `stop` | closed | — | refused: busy, on a question, or a pane without the state hook (`unknown`) | — |
+| `watch` | something to tell, or a `watch` already runs for that project (`{"already": <pid>}`, no new one starts) | timeout (`timeout`), no `board.json` | — | — |
+| `stop` | seen closed (`stopped:true`) | `/exit` went in but the window is still there (`stopped:false`: the screen shows the close confirmation, or it is still closing) | refused: busy, on a question, or a pane without the state hook (`unknown`) | — |
 | `codex` | the result text | no such Codex run in that conversation | — | — |
-| `status`, `screen`, `peek`, `esc` | always 0 | — | — | — |
+| `status`, `screen`, `peek`, `esc` | 0 when the pane exists (`peek` also when the pane is gone or there is no tmux server: that pane is `null`) | — | no such pane, or not Claude Code (not `peek`) | — |
 
-Except for `watch` and `peek`, any command ends with `{"error":"no such pane: …"}` when there is no such pane, and with `{"error":"pane <pane> runs '<program>', not claude"}` and exit code 2 when that pane is not Claude Code (nothing is pasted into a shell: it would run as commands).
+Except for `watch` and `peek`, any command ends with `{"error":"no such pane: …"}` and exit code 2 when there is no such pane, and with `{"error":"pane <pane> runs '<program>', not claude"}` and exit code 2 when that pane is not Claude Code (nothing is pasted into a shell: it would run as commands).
 
 ## How a worker's state is known
 

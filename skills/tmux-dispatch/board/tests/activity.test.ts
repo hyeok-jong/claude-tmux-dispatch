@@ -89,9 +89,9 @@ test('Now: working shows what was asked, answered shows the reply Summary, a men
 import { stopped, withBg as bgState } from '../hooks/register'
 
 test('a turn cut by a usage limit, Esc or a hook is Stopped with why, not Done with the reply before', async () => {
-  const mine = parseLog('- 2026-12-24 10:00 · w1 · asked: old job\n- 2026-12-24 11:00 · w1 · done(abc): old job finished\n- 2026-12-24 12:00 · w1 · asked: new job', ['w1'])
-  const limit = { state: 'idle', failed: "You've hit your usage limit · resets Dec 29 at 8am", task: 'new job', reply: '…\nSummary: finished the old job', bg: 1 }
-  expect(nowLine(limit, mine)).toBe("You've hit your usage limit · resets Dec 29 at 8am · new job")
+  const mine = parseLog('- 2026-01-05 10:00 · w1 · asked: old job\n- 2026-01-05 11:00 · w1 · done(abc): old job finished\n- 2026-01-05 12:00 · w1 · asked: new job', ['w1'])
+  const limit = { state: 'idle', failed: "You've hit your usage limit · resets Jan 9 at 8am", task: 'new job', reply: '…\nSummary: finished the old job', bg: 1 }
+  expect(nowLine(limit, mine)).toBe("You've hit your usage limit · resets Jan 9 at 8am · new job")
   expect([stopped(limit), nowLabel('idle', false, stopped(limit)), labelColor('Stopped')]).toEqual([true, 'Stopped', 'error'])
   expect(bgState(limit).state).toBe('idle')   // its left-over shells do not turn it back to Working
   expect(nowLine({ state: 'idle', interrupted: true, task: 'new job', reply: 'Summary: finished the old job' }, mine)).toBe('stopped with Esc · new job')
@@ -587,13 +587,18 @@ test('board.json written after the session started: the pane opens at the next l
 import { webLog, sq } from '../hooks/register'
 type Sent = { runs: string[][]; spawns: string[][]; boards: string[]; state: () => { log: Entry[]; localEvery?: number } }
 /** a dispatch folder /m with one worker; files: what fs.read answers by path ending (read again on every look) */
-async function boardOf($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], worker: object, files: Record<string, () => string>, port = ''): Promise<Sent & { clock: ReturnType<typeof mock.clock> }> {
+async function boardOf($: Parameters<Parameters<typeof test>[1]>[0], on: Parameters<Parameters<typeof test>[1]>[1], worker: object, files: Record<string, () => string>, port = '', wait?: (argv: string[]) => Promise<void> | undefined): Promise<Sent & { clock: ReturnType<typeof mock.clock> }> {
   mock.store(on)
   const clock = mock.clock(on)
   const runs: string[][] = [], spawns: string[][] = [], boards: string[] = []
   let written = '{}'
   const status = JSON.stringify({ state: 'idle', screen: ['❯'], reply: '', job: {} })
-  on('process.run', ($, e) => (runs.push((e as { argv: string[] }).argv), { value: { exitCode: 0, stdout: (e as { argv: string[] }).argv[1] === '-c' ? port : status, stderr: '' } }) as never)
+  on('process.run', ($, e) => {
+    const argv = (e as { argv: string[] }).argv, v = { value: { exitCode: 0, stdout: argv[1] === '-c' ? port : status, stderr: '' } }
+    runs.push(argv)
+    const slow = wait?.(argv)  // a run that takes its time (a slow SSH worker)
+    return (slow ? slow.then(() => v) : v) as never
+  })
   on('process.spawn', async function* ($, e) { spawns.push((e as { argv: string[] }).argv); return { value: { code: 0, signal: null } } as never } as never)
   on('fs.exists', ($, e) => ({ value: e.path.endsWith('/dispatch/board.json') }) as never)
   on('fs.read', ($, e) => { const k = Object.keys(files).find(x => e.path.endsWith(x)); return (k ? { value: files[k]!() } : e.path.endsWith('board.json') ? { value: JSON.stringify({ worker: '/w.py', workers: [worker] }) } : e.path.endsWith('.py') ? { value: '' } : { deny: 'missing' }) as never })
@@ -674,6 +679,26 @@ test('the Local button: this machine\'s workers are checked as often as chosen, 
   await ui.unmount()
 })
 
+test('a look skipped because a slow one was still running is taken at the next mark, not a whole chosen step later', async ($, on) => {
+  const board = { worker: '/w.py', localEvery: 20, workers: [{ name: 'here', host: 'local', pane: 'here:0.0' }, { name: 'far', host: 'gpu', pane: 'far:0.0' }] }
+  let slow: Promise<void> | undefined, free = () => {}
+  const { clock, runs } = await boardOf($, on, {}, { '/log.md': () => '', 'board.json': () => JSON.stringify(board) }, '',
+    argv => (argv[0] === 'ssh' && argv.at(-1)!.includes(' status ') ? slow : undefined))
+  const here = (from: number) => runs.slice(from).filter(a => a[0] !== 'ssh' && a[2] === 'status').length
+  const to = (sec: number) => clock.advance((sec * 1000 - (clock.now() % 60_000) + 60_000) % 60_000)
+  await to(21)                                   // past :20, this machine's own mark
+  slow = new Promise(r => (free = r))
+  await to(31)                                   // :30 the far worker's look starts and does not come back
+  const n = runs.length
+  await to(41)                                   // :40 this machine's mark: that look cannot run
+  expect(here(n)).toBe(0)
+  free(); slow = undefined
+  await to(46)                                   // :45 the far worker's mark: the skipped look goes with it (not at :00)
+  expect(here(n)).toBe(1)
+  await to(59)
+  expect(here(n)).toBe(1)                        // and :60 is the next one, as ever
+})
+
 test('board-state.json carries the ledger lines the web page draws, not the whole ledger; a line written over reaches it', async ($, on) => {
   const line = (i: number, who: string, body: string) => `- 2026-12-2${1 + Math.floor(i / 250)} ${String(10 + Math.floor(i / 60) % 12).padStart(2, '0')}:${String(i % 60).padStart(2, '0')} · ${who} · ${body}`
   const lines = Array.from({ length: 400 }, (_, i) => line(i, 'dispatch', `note: memo ${i}`))
@@ -699,4 +724,27 @@ test('the Local button changes board.json\'s localEvery and leaves the rest of t
   expect(withLocalEvery(none, 5)).toBe('{\n  "localEvery": 5,\n  "workers": [{ "name": "a", "host": "local", "pane": "1" }]\n}\n')
   expect(JSON.parse(withLocalEvery('{"workers": []}', 20))).toEqual({ workers: [], localEvery: 20 })
   expect(withLocalEvery('{}', 5)).toBe('{\n  "localEvery": 5\n}\n')  // the edited text does not parse: the whole board written anew
+})
+
+test("/clear starts the session's values over and raises no session.start: a pane shut before it keeps its line above the prompt, and the closed Codex boxes stay closed", async ($, on) => {
+  let shut = '[]'
+  on('ui.panes', () => ({ value: [] }) as never)  // the pane is shut, and the values say it is not: as /clear leaves them
+  on('classic.SessionStart', () => ({}) as never)
+  const { clock, state } = await boardOf($, on, { name: 'w1', host: 'local', pane: 'w1:0.0' }, { '/log.md': () => '', 'closed.json': () => shut })
+  const band = () => $.ui.mount({ plugin: 'dispatch-board', surface: 'terminal', component: 'AbovePrompt',
+    props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 10, bodyColumns: 120, scroll: { offset: 0, bodyRows: 10 }, view: {} } } as never)
+  let ui = await band()
+  expect(await ui.find({ key: 'reopen' })).toBeUndefined()
+  await ui.unmount()
+  shut = '["abc"]'
+  await $.classic.SessionStart({ source: 'startup' } as never)  // any other start changes nothing
+  ui = await band()
+  expect(await ui.find({ key: 'reopen' })).toBeUndefined()
+  await ui.unmount()
+  await $.classic.SessionStart({ source: 'clear' } as never)
+  ui = await band()
+  expect((await ui.find({ key: 'reopen' }))?.text).toBe('Open pane (d)')
+  await ui.unmount()
+  await clock.advance(21_000)
+  expect((state() as { codexClosed?: string[] }).codexClosed).toEqual(['abc'])
 })
