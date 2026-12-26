@@ -58,7 +58,7 @@ sequenceDiagram
 | `scripts/state_hook.py` | hooks of every Claude on a worker machine | writes the worker's state, turn and question numbers, and who asked to `~/.claude/dispatch-state/<pane>.json` |
 | `scripts/watch_check.py` | Stop hook of the dispatch conversation | refuses to let a dispatch end its turn while no `watch` runs for its folder |
 | `scripts/worker.py` | on the **worker's** machine (piped over `ssh`, and `docker exec`, on stdin) | reads the pane and the transcript, pastes messages, presses keys |
-| `board/` (a Claude Code mod) | in every Claude Code session that loads it | the board pane in the dispatch; in every session, writes the account's rate-limit use to `~/.claude/dispatch-usage` |
+| `board/` (a Claude Code mod) | in every Claude Code session that loads it | the board pane in the dispatch; in every session, writes the account's rate-limit use to `dispatch-usage` in its config folder (`~/.claude`, or the folder in `CLAUDE_CONFIG_DIR`) |
 | `board/web/server.py` | on the dispatch machine, `127.0.0.1:8787` | the board in a browser |
 | `dispatch/` (or `docs/dispatch/`) | in the dispatch's folder | `board.json` (workers), `workers.md` (notes), `log.md` (ledger), `board-state.json` (board runtime), `watch.json` (what `watch` already reported), `watch.pid` (the one running watch) |
 
@@ -143,7 +143,7 @@ Each send and each result is one line in `dispatch/log.md`:
 
 The board (a Claude Code mod in the dispatch session) looks at every worker in `dispatch/board.json` on the same marks as `watch` (15 s for ssh and docker workers; this machine's workers every 10 s, or the step chosen with the `Local` button, saved as `localEvery` in `board.json`), `board/assets/info.py` every 5 minutes (host, project, model, `claude auth status` email and plan), and re-reads the ledger every 5 s. It writes what it shows to `dispatch/board-state.json`, which the web board serves. It never calls a model.
 
-Account limits: every session that loads the board plugin listens to Claude Code's own rate-limit readings (`session.measure`) and writes `~/.claude/dispatch-usage` (`<5h %> <reset> <week %> <reset> <written>`). `worker.py status` reads that file on the worker's machine. Limits are per login, so one file per home directory is right.
+Account limits: every session that loads the board plugin listens to Claude Code's own rate-limit readings (`session.measure`) and writes `dispatch-usage` in its config folder (`<5h %> <reset> <week %> <reset> <written>`). `worker.py status` reads the file of the worker's own config folder on the worker's machine. Limits are per login, and a login lives in a config folder: `~/.claude`, or the folder a session was started with in `CLAUDE_CONFIG_DIR`.
 
 ---
 
@@ -242,7 +242,7 @@ python3 $W choose train:0.0 2
 ### 4. Try `worker.py` by hand (optional)
 
 ```bash
-FROM="$(hostname -s) · tutorial"
+FROM="$(hostname -s | tr -d "'") · $(basename "$PWD")"
 python3 $W ask web:0.0 --from "$FROM" --b64 "$(printf 'What does app.py do? One sentence.' | base64)"
 ```
 
@@ -500,7 +500,7 @@ The label before the Now line adds the job: Working, Running (a `Still running` 
 
 ### Files it writes
 
-`dispatch/board-state.json` (what the web board shows) and `dispatch/watch.json` (what `worker.py watch` already reported) in the dispatch folder; `~/.claude/dispatch-usage` in every home where the plugin runs; `~/.claude/dispatch-state/<pane>.json` (the state hook) on every worker machine. Codex results you opened on the board are in `dispatch/codex/` (it ignores itself in git), files on their way between workers in `dispatch/transfer/`. Keep the first two and `dispatch/transfer/` out of git.
+`dispatch/board-state.json` (what the web board shows) and `dispatch/watch.json` (what `worker.py watch` already reported) in the dispatch folder; `dispatch-usage` in every config folder where the plugin runs (`~/.claude` unless `CLAUDE_CONFIG_DIR` names another); `~/.claude/dispatch-state/<pane>.json` (the state hook) on every worker machine. Codex results you opened on the board are in `dispatch/codex/` (it ignores itself in git), files on their way between workers in `dispatch/transfer/`. Keep the first two and `dispatch/transfer/` out of git.
 
 ---
 
@@ -534,7 +534,7 @@ A background command has done nothing for over 30 minutes; often a polling loop 
 It opens only in a folder with `dispatch/board.json`, and only in sessions started after `install.sh`. Check `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json`, or start with `claude --plugin-dir <repo>/skills/tmux-dispatch/board`. If you changed the board's code and the pane still shows the old one, restart with `claude --continue`.
 
 **No `5h · Week` numbers on a card**
-That worker's machine must load the board plugin too (it writes `~/.claude/dispatch-usage`), and the account must be on a subscription plan; API-key sessions report no limits.
+That worker's machine must load the board plugin too (it writes `dispatch-usage` in that session's config folder), and the account must be on a subscription plan; API-key sessions report no limits.
 
 **Two workers in the same folder — do replies mix?**
 No. Each pane has its own state file and transcript, and `watch` tells each worker's ends separately.

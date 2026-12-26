@@ -84,7 +84,7 @@ export function resetText(at?: number, now = Date.now()): string {
   const d = new Date(at * 1000), hm = d.toTimeString().slice(0, 5), left = at * 1000 - now
   return left < 43_200_000 ? ` (resets ${hm})` : left < 7 * 86_400_000 ? ` (resets ${WEEKDAY[d.getDay()]} ${hm})` : ` (resets ${d.getMonth() + 1}/${d.getDate()})`
 }
-/** "5h 78% (resets 18:50) · Week 25% (resets Fri 17:00)" from worker.py's usage (~/.claude/dispatch-usage); '' when the worker has none. */
+/** "5h 78% (resets 18:50) · Week 25% (resets Fri 17:00)" from worker.py's usage (dispatch-usage in the pane's config folder); '' when the worker has none. */
 export const usageText = (u?: Usage, now = Date.now()) =>
   [u?.five != null ? `5h ${u.five}%${resetText(u.five_reset, now)}` : '', u?.week != null ? `Week ${u.week}%${resetText(u.week_reset, now)}` : ''].filter(Boolean).join(' · ')
 /** 90+ danger, 70+ warning. */
@@ -93,6 +93,13 @@ export const usageColor = (u?: Usage) => {
   return top >= 90 ? 'error' : top >= 70 ? 'warning' : 'success'
 }
 
+/** Where a session leaves its account's limits: dispatch-usage in its own config folder (CLAUDE_CONFIG_DIR, else
+ *  ~/.claude). Limits are per login and a login lives in a config folder: one file per HOME showed a pane the other
+ *  login's limits. '' when neither is known. */
+export const usageFile = (configDir?: string, home?: string) => {
+  const conf = (configDir || (home ? `${home}/.claude` : '')).replace(/\/+$/, '')
+  return conf ? `${conf}/dispatch-usage` : ''
+}
 /** The dispatch-usage line from session.measure's rate-limit windows. */
 export function usageLine(limits: { kind: string; percentUsed: number; resetsAt?: string }[], now: number): string {
   const one = (kind: string) => {
@@ -744,11 +751,11 @@ export const register: Register = on => {
   })
 
   // Every session with this plugin, worker or master, leaves its account's limits where worker.py status reads them:
-  // "<5h %> <reset> <week %> <reset> <written>", epoch seconds, "-" = none. Limits are per login, so one file per HOME.
+  // "<5h %> <reset> <week %> <reset> <written>", epoch seconds, "-" = none.
   on('session.measure', async ($, e, next) => {
     if (e.changed.includes('rateLimits')) {
-      const home = await $.env.get('HOME')
-      if (home) await $.fs.write(`${home}/.claude/dispatch-usage`, usageLine(e.rateLimits, Date.now())).catch(() => undefined)
+      const file = usageFile(await $.env.get('CLAUDE_CONFIG_DIR'), await $.env.get('HOME'))
+      if (file) await $.fs.write(file, usageLine(e.rateLimits, Date.now())).catch(() => undefined)
     }
     return next(e)
   })

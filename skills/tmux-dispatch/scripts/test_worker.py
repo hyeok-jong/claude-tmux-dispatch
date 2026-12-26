@@ -64,17 +64,31 @@ idle = [{"type": "user", "message": {"role": "user", "content": msg}}, say("idle
 assert run_wait(idle)["summary"] == "idle reply"
 print("wait ok")
 
-# usage: "<5h %> <reset> <week %> <reset> <written>" in ~/.claude/dispatch-usage; a limit past its reset is dropped
+# usage: "<5h %> <reset> <week %> <reset> <written>" in the pane's config folder; a limit past its reset is dropped
 usrc = src[src.index("USAGE_FILE ="):src.index("def screen(")]
 for line, want in [("78 2000 25 3000 900", {"five": 78, "five_reset": 2000.0, "week": 25, "week_reset": 3000.0, "at": 900.0}),
                    ("78 500 25 3000 900", {"week": 25, "week_reset": 3000.0, "at": 900.0}),   # 5h already reset
                    ("- - 52 3000 900", {"week": 52, "week_reset": 3000.0, "at": 900.0}),
                    ("garbage", {})]:
-    f = tempfile.NamedTemporaryFile("w", delete=False); f.write(line); f.close()
-    ns = {"re": re, "os": os, "time": types.SimpleNamespace(time=lambda: 1000), "open": open}
-    exec(usrc.replace('"~/.claude/dispatch-usage"', repr(f.name)), ns)
-    got = ns["usage"]("p")
-    assert got == want, (line, got)
+    with tempfile.TemporaryDirectory() as d:
+        open(os.path.join(d, "dispatch-usage"), "w").write(line)
+        ns = {"re": re, "os": os, "time": types.SimpleNamespace(time=lambda: 1000), "open": open, "noted": lambda t: {"config": d}}
+        exec(usrc, ns)
+        got = ns["usage"]("p")
+        assert got == want, (line, got)
+# two logins on one machine: a pane reads the file of its own config folder, ~/.claude when its hook noted none
+with tempfile.TemporaryDirectory() as d:
+    for folder, line in ((".claude", "11 2000 12 3000 900"), (".claude-two", "21 2000 22 3000 900")):
+        os.makedirs(os.path.join(d, folder))
+        open(os.path.join(d, folder, "dispatch-usage"), "w").write(line)
+    home, os.environ["HOME"] = os.environ.get("HOME"), d
+    try:
+        ns["noted"] = lambda t: {"config": os.path.join(d, ".claude-two")}
+        assert ns["usage"]("p")["five"] == 21, ns["usage"]("p")
+        ns["noted"] = lambda t: {}
+        assert ns["usage"]("p")["five"] == 11, ns["usage"]("p")
+    finally:
+        os.environ["HOME"] = home
 print("ok usage")
 
 # pending_input: a queued message leaves only the "Press up to edit queued messages" hint in the box

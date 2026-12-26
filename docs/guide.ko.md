@@ -58,7 +58,7 @@ sequenceDiagram
 | `scripts/state_hook.py` | 일꾼 기계의 모든 Claude 훅 | 일꾼의 상태, 차례·질문 번호, 누가 시켰는지를 `~/.claude/dispatch-state/<창>.json`에 씀 |
 | `scripts/watch_check.py` | dispatch 대화의 Stop 훅 | 그 폴더에 `watch`가 안 돌면 dispatch가 차례를 끝내지 못하게 함 |
 | `scripts/worker.py` | **일꾼** 기계 (`ssh`, `docker exec`로 stdin에 실어 보냄) | 창과 기록 파일을 읽고, 메시지를 붙여 넣고, 키를 누름 |
-| `board/` (Claude Code mod) | 이 플러그인을 불러온 모든 Claude Code 대화 | dispatch에서는 현황판 칸. 모든 대화에서 그 계정의 한도 사용량을 `~/.claude/dispatch-usage`에 씀 |
+| `board/` (Claude Code mod) | 이 플러그인을 불러온 모든 Claude Code 대화 | dispatch에서는 현황판 칸. 모든 대화에서 그 계정의 한도 사용량을 설정 폴더(`~/.claude`, `CLAUDE_CONFIG_DIR`을 줬으면 그 폴더)의 `dispatch-usage`에 씀 |
 | `board/web/server.py` | dispatch 기계, `127.0.0.1:8787` | 브라우저 현황판 |
 | `dispatch/`(또는 `docs/dispatch/`) | dispatch 폴더 | `board.json`(일꾼 목록), `workers.md`(메모), `log.md`(장부), `board-state.json`(현황판이 쓰는 파일), `watch.json`(`watch`가 이미 알린 것), `watch.pid`(돌고 있는 watch 하나) |
 
@@ -143,7 +143,7 @@ python3 worker.py watch ~/dispatch-home --timeout 86400     # dispatch가 백그
 
 현황판(dispatch 대화의 Claude Code mod)은 `dispatch/board.json`의 일꾼을 `watch`와 같은 눈금(ssh·docker 일꾼은 15초, 이 기계 일꾼은 기본 10초이거나 `Local` 버튼으로 고르고 `board.json`의 `localEvery`에 적히는 간격)에 맞춰 보고, 5분에 한 번 `board/assets/info.py`(기계, 프로젝트, 모델, `claude auth status`의 이메일과 요금제)를 돌리고, 장부를 5초마다 다시 읽습니다. 보여 주는 내용을 `dispatch/board-state.json`에 쓰고, 웹 현황판이 그 파일을 보여 줍니다. 모델은 부르지 않습니다.
 
-계정 한도: 이 플러그인을 불러온 모든 대화는 Claude Code가 직접 재는 한도 값(`session.measure`)을 받아 `~/.claude/dispatch-usage`(`<5시간 %> <리셋> <주간 %> <리셋> <쓴 시각>`)에 씁니다. `worker.py status`가 일꾼 기계에서 그 파일을 읽습니다. 한도는 로그인 계정 단위라 홈 폴더마다 파일 하나면 맞습니다.
+계정 한도: 이 플러그인을 불러온 모든 대화는 Claude Code가 직접 재는 한도 값(`session.measure`)을 받아 자기 설정 폴더의 `dispatch-usage`(`<5시간 %> <리셋> <주간 %> <리셋> <쓴 시각>`)에 씁니다. `worker.py status`가 일꾼 기계에서 그 일꾼의 설정 폴더에 있는 파일을 읽습니다. 한도는 로그인 계정 단위이고 로그인은 설정 폴더마다 따로입니다: `~/.claude`, 또는 대화를 켤 때 `CLAUDE_CONFIG_DIR`로 준 폴더.
 
 ---
 
@@ -242,7 +242,7 @@ python3 $W choose train:0.0 2
 ### 4. `worker.py`를 손으로 써 보기 (선택)
 
 ```bash
-FROM="$(hostname -s) · tutorial"
+FROM="$(hostname -s | tr -d "'") · $(basename "$PWD")"
 python3 $W ask web:0.0 --from "$FROM" --b64 "$(printf 'What does app.py do? One sentence.' | base64)"
 ```
 
@@ -498,7 +498,7 @@ printf '%s' "$PROMPT" | ssh -o BatchMode=yes gpu-box \
 
 ### 쓰는 파일
 
-dispatch 폴더의 `dispatch/board-state.json`(웹 현황판이 보여 주는 내용)과 `dispatch/watch.json`(`worker.py watch`가 이미 알린 것), 플러그인이 도는 모든 홈 폴더의 `~/.claude/dispatch-usage`, 일꾼 기계마다 `~/.claude/dispatch-state/<창>.json`(상태 훅). 현황판에서 연 Codex 결과는 `dispatch/codex/`(스스로 git에서 빠짐), 일꾼 사이에 옮기는 파일은 `dispatch/transfer/`에 있습니다. 앞의 둘과 `dispatch/transfer/`는 git에 넣지 마세요.
+dispatch 폴더의 `dispatch/board-state.json`(웹 현황판이 보여 주는 내용)과 `dispatch/watch.json`(`worker.py watch`가 이미 알린 것), 플러그인이 도는 모든 설정 폴더의 `dispatch-usage`(`CLAUDE_CONFIG_DIR`을 주지 않았으면 `~/.claude`), 일꾼 기계마다 `~/.claude/dispatch-state/<창>.json`(상태 훅). 현황판에서 연 Codex 결과는 `dispatch/codex/`(스스로 git에서 빠짐), 일꾼 사이에 옮기는 파일은 `dispatch/transfer/`에 있습니다. 앞의 둘과 `dispatch/transfer/`는 git에 넣지 마세요.
 
 ---
 
@@ -532,7 +532,7 @@ Claude Code가 보여 주는 입력 제안이지 메시지가 아닙니다. `wor
 `dispatch/board.json`이 있는 폴더에서만, 그리고 `install.sh` 뒤 새로 켠 대화에서만 뜹니다. `~/.claude/settings.json`의 `CLAUDE_CODE_PLUGIN_DIRS`를 보거나 `claude --plugin-dir <저장소>/skills/tmux-dispatch/board`로 켜 보세요. 현황판 코드를 고쳤는데 예전 화면 그대로면 `claude --continue`로 다시 켜세요.
 
 **카드에 `5h · Week` 숫자가 없음**
-그 일꾼 기계에서도 현황판 플러그인이 불려야 합니다(그것이 `~/.claude/dispatch-usage`를 씀). 또 구독 요금제 계정이어야 합니다. API 키 대화는 한도 값을 주지 않습니다.
+그 일꾼 기계에서도 현황판 플러그인이 불려야 합니다(그것이 그 대화의 설정 폴더에 `dispatch-usage`를 씀). 또 구독 요금제 계정이어야 합니다. API 키 대화는 한도 값을 주지 않습니다.
 
 **같은 폴더에 일꾼이 둘이면 답이 섞이나?**
 아닙니다. 창마다 상태 파일과 기록 파일이 따로 있고, `watch`는 일꾼마다 끝을 따로 알립니다.

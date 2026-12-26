@@ -7,7 +7,7 @@ export type Row = {
   activity: string
   /** the last reply in full, from the transcript */
   reply?: string
-  /** account limits from worker.py status (~/.claude/dispatch-usage): % used, reset epoch seconds */
+  /** account limits from worker.py status (dispatch-usage in the pane's config folder): % used, reset epoch seconds */
   usage?: { five?: number; five_reset?: number; week?: number; week_reset?: number; at?: number }
   /** the last reply's Still running line (work left running after Claude's turn); alive = its pid still runs, null = elsewhere, unchecked */
   job?: { where: string; pid?: number; what: string; eta: string; alive: boolean | null }

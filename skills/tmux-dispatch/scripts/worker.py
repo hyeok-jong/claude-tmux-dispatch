@@ -159,15 +159,16 @@ def tm(*a):
     return subprocess.run(["tmux", *a], capture_output=True, text=True, check=True).stdout
 
 
-USAGE_FILE = "~/.claude/dispatch-usage"
+USAGE_FILE = "dispatch-usage"  # in the pane's config folder
 
 
 def usage(t, now=None):
-    """Account limits as the board plugin's session.measure hook leaves them in ~/.claude/dispatch-usage (one file per
-    login, and limits are per account). "<5h %> <reset> <week %> <reset> <written>", epoch seconds, "-" = none.
+    """Account limits as the board plugin's session.measure hook leaves them: dispatch-usage in the pane's config folder
+    (the one its state hook noted, ~/.claude without the hook). Limits are per login, and a pane started with its own
+    CLAUDE_CONFIG_DIR is another login. "<5h %> <reset> <week %> <reset> <written>", epoch seconds, "-" = none.
     -> {"five": %, "five_reset": epoch, "week": %, "week_reset": epoch, "at": epoch}; a limit past its reset is dropped (stale)."""
     try:
-        v = open(os.path.expanduser(USAGE_FILE)).read().strip()
+        v = open(os.path.join(noted(t).get("config") or os.path.expanduser("~/.claude"), USAGE_FILE)).read().strip()
     except OSError:
         return {}
     w = v.split()

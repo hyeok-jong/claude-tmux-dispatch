@@ -11,6 +11,10 @@ set -e
 REPO=$(cd "$(dirname "$0")" && pwd)
 SKILL="$REPO/skills/tmux-dispatch"
 CONF="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
+# one backup per run, of settings.json as it was before the first change: each step made its own under the same name
+# (the time to the second) and the second step's copy, already holding the hooks, replaced the original's
+BAK="$CONF/settings.json.bak-$(date +%Y%m%d-%H%M%S)"
+[ -e "$CONF/settings.json" ] || BAK=""  # nothing to back up
 
 for c in tmux python3; do
   command -v "$c" >/dev/null 2>&1 || echo "warning: $c not found (needed on every machine that runs a worker)"
@@ -25,9 +29,9 @@ ln -sfn "$SKILL" "$LINK"
 echo "skill:  $LINK -> $SKILL"
 
 # the state hook: a worker's own Claude writes busy / question / idle for worker.py (every machine that runs workers)
-python3 - "$CONF/settings.json" "$LINK/scripts" <<'PY'
-import json, os, shutil, sys, time
-path, scripts = sys.argv[1], sys.argv[2]
+python3 - "$CONF/settings.json" "$LINK/scripts" "$BAK" <<'PY'
+import json, os, shutil, sys
+path, scripts, bak = sys.argv[1], sys.argv[2], sys.argv[3]
 s = json.load(open(path)) if os.path.exists(path) else {}
 hooks = s.setdefault("hooks", {})
 cmd = lambda f: f'if [ -f "{scripts}/{f}" ]; then python3 "{scripts}/{f}"; fi'
@@ -46,33 +50,35 @@ for event, matcher, f in (("PreToolUse", "AskUserQuestion", "state_hook.py"), ("
 if not added:
     print("hook:   already in settings.json")
     sys.exit()
-if os.path.exists(path):
-    shutil.copy2(path, f"{path}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
-tmp = path + ".tmp"
+real = os.path.realpath(path)  # a settings.json that is a link stays a link: what it points to is written
+if bak and not os.path.exists(bak):
+    shutil.copy2(real, bak)
+tmp = real + ".tmp"
 with open(tmp, "w") as f:
     json.dump(s, f, indent=2, ensure_ascii=False); f.write("\n")
-os.replace(tmp, path)
+os.replace(tmp, real)
 print(f"hook:   {added} hook entries added to {path} (backup next to it)")
 PY
 
 [ "$1" = "--no-board" ] && { echo "board:  skipped (--no-board)"; exit 0; }
 
-python3 - "$CONF/settings.json" "$LINK/board" <<'PY'
-import json, os, shutil, sys, time
-path, board = sys.argv[1], sys.argv[2]
+python3 - "$CONF/settings.json" "$LINK/board" "$BAK" <<'PY'
+import json, os, shutil, sys
+path, board, bak = sys.argv[1], sys.argv[2], sys.argv[3]
 s = json.load(open(path)) if os.path.exists(path) else {}
 env = s.setdefault("env", {})
 dirs = [d for d in env.get("CLAUDE_CODE_PLUGIN_DIRS", "").split(":") if d]
 if board in dirs:
     print("board:  already in CLAUDE_CODE_PLUGIN_DIRS")
     sys.exit()
-if os.path.exists(path):
-    shutil.copy2(path, f"{path}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+real = os.path.realpath(path)  # a settings.json that is a link stays a link: what it points to is written
+if bak and not os.path.exists(bak):
+    shutil.copy2(real, bak)
 env["CLAUDE_CODE_PLUGIN_DIRS"] = ":".join(dirs + [board])
-tmp = path + ".tmp"
+tmp = real + ".tmp"
 with open(tmp, "w") as f:
     json.dump(s, f, indent=2, ensure_ascii=False); f.write("\n")
-os.replace(tmp, path)
+os.replace(tmp, real)
 print(f"board:  added to CLAUDE_CODE_PLUGIN_DIRS in {path} (backup next to it)")
 PY
 echo "done. Open a new Claude Code session inside tmux and say: \"dispatch this to the worker in pane web:0.0\""

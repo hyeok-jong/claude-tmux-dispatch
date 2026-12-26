@@ -142,6 +142,14 @@ test('shows a worker\'s account limits', async () => {
   expect(usageColor({ five: 10, week: 92 })).toBe('error')
 })
 
+import { usageFile } from '../hooks/register'
+
+test('limits are written to the session\'s own config folder', async () => {
+  expect(usageFile(undefined, '/home/u')).toBe('/home/u/.claude/dispatch-usage')
+  expect(usageFile('/home/u/.claude-two/', '/home/u')).toBe('/home/u/.claude-two/dispatch-usage')   // a second login on one machine
+  expect(usageFile('', '')).toBe('')
+})
+
 import { usageLine } from '../hooks/register'
 
 test('the usage line worker.py reads', async () => {

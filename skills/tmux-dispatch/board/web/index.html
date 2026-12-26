@@ -206,7 +206,7 @@ const el = (tag, attrs = {}, ...kids) => {
 }
 
 
-// account limits from worker.py (~/.claude/dispatch-usage); 90+ danger, 70+ warning
+// account limits from worker.py (dispatch-usage in the pane's config folder); 90+ danger, 70+ warning
 // when a limit resets, local time (register.tsx resetText)
 function resetText(at) {
   if (!at) return ''

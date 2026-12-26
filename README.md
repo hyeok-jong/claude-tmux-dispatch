@@ -299,7 +299,7 @@ docs/demo/                         how the screenshots were made: example_board.
 python3 skills/tmux-dispatch/scripts/test_worker.py       # worker.py, no tmux needed
 python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # past faults on fake Claudes in tmux (8 at a time, about 1.5 minutes; add names to run some, e.g. r_codex)
 python3 -B skills/tmux-dispatch/board/web/test_server.py  # web board
-claude plugin test skills/tmux-dispatch/board              # board logic (30 tests)
+claude plugin test skills/tmux-dispatch/board              # board logic (53 tests)
 ```
 
 ## Safety

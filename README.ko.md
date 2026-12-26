@@ -302,7 +302,7 @@ docs/demo/                         화면 그림을 만든 방법: example_board
 python3 skills/tmux-dispatch/scripts/test_worker.py       # worker.py, tmux 없이
 python3 -B skills/tmux-dispatch/scripts/test_regressions.py  # 지난 오류를 tmux 속 가짜 Claude로 (8개씩 동시에 약 1분 30초, r_codex처럼 이름을 붙이면 그것만)
 python3 -B skills/tmux-dispatch/board/web/test_server.py  # 웹 현황판
-claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (30개)
+claude plugin test skills/tmux-dispatch/board              # 현황판 로직 (53개)
 ```
 
 ## 안전
